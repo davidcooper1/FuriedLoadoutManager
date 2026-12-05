@@ -242,6 +242,8 @@ function BuildListMixin:PreviewLoadout(configID)
 		UIErrorsFrame:AddExternalErrorMessage("Furied Loadout Manager: couldn't read that loadout.")
 		return
 	end
+	-- Saved loadouts don't record free nodes; add them back so the view isn't missing them.
+	importString = ns.AddGrantedNodes(self.talentsFrame, importString)
 
 	self.previewConfigID = configID
 	self.previewString = importString
