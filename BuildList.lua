@@ -81,6 +81,24 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 	-- Tab changes can happen while the window is closed (no OnShow/OnHide), so also follow TabSet.
 	playerSpellsFrame:HookScript("OnShow", function() self:UpdateLayout() end)
 	EventRegistry:RegisterCallback("PlayerSpellsFrame.TabSet", function() self:UpdateLayout() end, self)
+	-- Fires for talent buttons even in the read-only view; clicking a talent in a preview starts editing it.
+	EventRegistry:RegisterCallback("TalentButton.OnClick", self.OnTalentButtonClicked, self)
+
+	local editButton = CreateFrame("Button", nil, self, "UIPanelButtonTemplate")
+	editButton:SetSize(140, 22)
+	editButton:SetText("Edit Build")
+	editButton:SetPoint("LEFT", talentsFrame.InspectCopyButton, "RIGHT", 12, 0)
+	editButton:SetFrameLevel(talentsFrame.InspectCopyButton:GetFrameLevel() + 1)
+	editButton:SetScript("OnClick", function() self:EditPreviewedLoadout() end)
+	editButton:SetScript("OnEnter", function(button)
+		GameTooltip:SetOwner(button, "ANCHOR_TOP")
+		GameTooltip_SetTitle(GameTooltip, "Edit Build")
+		GameTooltip_AddNormalLine(GameTooltip, "Opens this build for editing. Apply Changes saves your edits into this build and switches you to it.")
+		GameTooltip:Show()
+	end)
+	editButton:SetScript("OnLeave", GameTooltip_Hide)
+	editButton:Hide()
+	self.EditButton = editButton
 	hooksecurefunc(playerSpellsFrame, "SetInspecting", function(_, _, inspectString)
 		-- Closing the window, a real inspect, or a chat talent link replaces our preview.
 		if self.previewString and inspectString ~= self.previewString then
@@ -231,9 +249,22 @@ function BuildListMixin:PreviewLoadout(configID)
 	end
 
 	local specID = self:GetSpecID()
-	-- The loadout you're using opens in the normal, editable tree (keeping any pending edits).
+	local editingConfigID = not self:IsPreviewing() and self:GetSelectedConfigID()
+
+	-- The loadout you're using opens in the normal, editable tree.
 	if self:IsAppliedLoadout(configID) then
 		self:EndPreview()
+		-- If another build was opened for editing, drop those staged edits and go back to this one.
+		if editingConfigID and editingConfigID ~= configID then
+			talentsFrame:RollbackConfig()
+			talentsFrame.LoadSystem:SetSelectionID(configID)
+			talentsFrame:UpdateConfigButtonsState()
+		end
+		return
+	end
+
+	-- Already open for editing: stay in the editable tree.
+	if editingConfigID == configID and talentsFrame:HasAnyConfigChanges() then
 		return
 	end
 
@@ -265,10 +296,77 @@ function BuildListMixin:EndPreview()
 	self:QueueRefresh()
 end
 
+-- Turn the read-only preview into an editable one. WoW can only save talents into a
+-- loadout by committing it, so this stages the previewed loadout on the live tree
+-- (LoadConfig with autoApply=false) and selects it in the dropdown. Apply Changes then
+-- commits with that loadout selected, saving the edits into it and switching to it.
+-- Until then the applied build is unchanged.
+function BuildListMixin:EditPreviewedLoadout()
+	local configID = self.previewConfigID
+	local talentsFrame = self.talentsFrame
+	if not configID or talentsFrame:IsCommitInProgress() then
+		return
+	end
+
+	self:EndPreview()
+
+	local previousSelection = talentsFrame.LoadSystem:GetSelectionID()
+	local function Restore()
+		if previousSelection then
+			talentsFrame.LoadSystem:SetSelectionID(previousSelection)
+		else
+			talentsFrame.LoadSystem:ClearSelection()
+		end
+		self:QueueRefresh()
+	end
+
+	local function Stage()
+		talentsFrame.LoadSystem:SetSelectionID(configID)
+		local autoApply = false
+		local loadSuccess, changeError = talentsFrame:LoadConfigInternal(configID, autoApply)
+		if not loadSuccess then
+			talentsFrame:RollbackConfig()
+			Restore()
+			talentsFrame:UpdateConfigButtonsState()
+			if changeError and changeError ~= "" then
+				UIErrorsFrame:AddExternalErrorMessage(changeError)
+			end
+		end
+		self:QueueRefresh()
+	end
+
+	-- No "leave Default Loadout" prompt here: nothing is applied until Apply Changes.
+	self.playerSpellsFrame:CheckConfirmResetAction(Stage, Restore)
+end
+
+function BuildListMixin:OnTalentButtonClicked(talentButton)
+	if not self:IsPreviewing() or not self:IsShown() then
+		return
+	end
+	if not talentButton.GetTalentFrame or talentButton:GetTalentFrame() ~= self.talentsFrame then
+		return
+	end
+	-- Defer: we're inside the button's click handler, and editing rebuilds the tree.
+	RunNextFrame(function()
+		if self:IsPreviewing() then
+			self:EditPreviewedLoadout()
+		end
+	end)
+end
+
 -- Loads and commits a loadout, mirroring the dropdown's flow in
 -- ClassTalentsFrameMixin:InitializeLoadSystem (LoadConfigInternal with autoApply).
 function BuildListMixin:ApplyLoadout(configID)
 	self:EndPreview()
+
+	-- Open for editing with staged changes: commit them into this loadout (= Apply Changes).
+	-- Reloading it would see "no changes" and never commit.
+	local talentsFrameForEdit = self.talentsFrame
+	if configID and talentsFrameForEdit.LoadSystem:GetSelectionID() == configID
+		and talentsFrameForEdit:HasAnyConfigChanges() and not talentsFrameForEdit:IsCommitInProgress() then
+		talentsFrameForEdit:ApplyConfig()
+		return
+	end
 
 	-- Already applied: reloading it would only throw away unsaved edits.
 	if self:IsAppliedLoadout(configID) then
@@ -316,6 +414,7 @@ function BuildListMixin:ApplyLoadout(configID)
 end
 
 function BuildListMixin:Refresh()
+	self.EditButton:SetShown(self:IsPreviewing())
 	local specID = self:GetSpecID()
 	local activeConfigID = ns.GetActiveConfigID(specID)
 	local selectedConfigID = self:GetSelectedConfigID()
@@ -404,6 +503,10 @@ local function SetRowButtonsShown(row, shown)
 	row.Text:SetPoint("RIGHT", shown and row.PlusButton or row, shown and "LEFT" or "RIGHT", -4, 0)
 end
 
+local function RowIsPreviewing(row)
+	return row.owner and row.owner:IsPreviewing()
+end
+
 local function Row_ShowTooltip(row)
 	local data = row.elementData
 	if not data or data.isHeader then
@@ -415,8 +518,10 @@ local function Row_ShowTooltip(row)
 		GameTooltip_AddNormalLine(GameTooltip, "Blizzard loadout")
 		if data.isActive then
 			GameTooltip_AddHighlightLine(GameTooltip, "Currently applied")
-		elseif data.isSelected then
+		elseif data.isSelected and RowIsPreviewing(row) then
 			GameTooltip_AddHighlightLine(GameTooltip, "Previewing (not applied)")
+		elseif data.isSelected then
+			GameTooltip_AddHighlightLine(GameTooltip, "Editing (not applied)")
 		end
 		GameTooltip_AddBlankLineToTooltip(GameTooltip)
 		if data.isActive then
