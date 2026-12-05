@@ -9,6 +9,9 @@ local TALENTS_FRAME_INSET_Y = 4
 local ROW_HEIGHT = 24
 local HEADER_HEIGHT = 22
 local DOUBLE_CLICK_SECONDS = 0.4
+-- A pending apply only counts for a commit that finishes this soon after it started
+-- (Blizzard's own commit timeout is 6s), so a stale one can't mark the wrong loadout.
+local PENDING_APPLY_SECONDS = 10
 
 local BuildListMixin = {}
 
@@ -86,11 +89,22 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 		self:QueueRefresh()
 	end)
 	-- Apply Changes commits from the active config, so Blizzard only records the loadout the
-	-- commit started from as applied. When the commit saved into a loadout opened here,
-	-- record that loadout as applied instead.
+	-- commit started from as applied. When the commit saves into a loadout opened here, we
+	-- record that loadout as applied ourselves once the commit finishes (see FinishPendingApply).
+	hooksecurefunc(talentsFrame, "CommitConfig", function()
+		local selectedConfigID = self:GetSelectedConfigID()
+		if self.editingConfigID and selectedConfigID == self.editingConfigID then
+			self:SetPendingApply(selectedConfigID)
+		end
+	end)
 	hooksecurefunc(talentsFrame, "SetCommitStarted", function(_, configID, reason)
-		if configID == nil and reason == TalentFrameBaseMixin.CommitUpdateReasons.CommitSucceeded then
-			self:OnCommitSucceeded()
+		if configID ~= nil then
+			return
+		end
+		if reason == TalentFrameBaseMixin.CommitUpdateReasons.CommitSucceeded then
+			self:FinishPendingApply()
+		elseif reason == TalentFrameBaseMixin.CommitUpdateReasons.CommitFailed then
+			self.pendingApplyConfigID = nil
 		end
 	end)
 	hooksecurefunc(playerSpellsFrame, "UpdateSize", function() self:UpdateLayout() end)
@@ -155,7 +169,16 @@ function BuildListMixin:OnHide()
 	FrameUtil.UnregisterFrameForEvents(self, REFRESH_EVENTS)
 end
 
-function BuildListMixin:OnEvent()
+function BuildListMixin:OnEvent(event)
+	-- Backup for FinishPendingApply in case the commit-succeeded hook is missed.
+	if event == "TRAIT_CONFIG_UPDATED" and self.pendingApplyConfigID then
+		RunNextFrame(function()
+			local talentsFrame = self.talentsFrame
+			if self.pendingApplyConfigID and not talentsFrame:IsCommitInProgress() and not talentsFrame:HasAnyConfigChanges() then
+				self:FinishPendingApply()
+			end
+		end)
+	end
 	self:QueueRefresh()
 end
 
@@ -274,12 +297,31 @@ function BuildListMixin:EditLoadout(configID)
 	self:ConfirmDiscardChanges(Stage, Restore)
 end
 
-function BuildListMixin:OnCommitSucceeded()
-	local configID = self.editingConfigID
+function BuildListMixin:SetPendingApply(configID)
+	self.pendingApplyConfigID = configID
+	self.pendingApplyTime = GetTime()
+end
+
+-- After a commit that saved into a loadout opened here: mark it applied (what the dropdown
+-- shows next time, and the panel's gold bar) and make sure it's selected in the dropdown.
+function BuildListMixin:FinishPendingApply()
+	local configID = self.pendingApplyConfigID
+	local isFresh = self.pendingApplyTime and (GetTime() - self.pendingApplyTime) <= PENDING_APPLY_SECONDS
+	self.pendingApplyConfigID = nil
+	self.pendingApplyTime = nil
 	self.editingConfigID = nil
 	self.editsMade = false
-	if configID and self:GetSelectedConfigID() == configID and not self:IsAppliedLoadout(configID) then
-		self.talentsFrame:CheckUpdateLastSelectedConfigID(configID)
+	if not configID or not isFresh then
+		self:QueueRefresh()
+		return
+	end
+
+	local talentsFrame = self.talentsFrame
+	if not self:IsAppliedLoadout(configID) then
+		talentsFrame:CheckUpdateLastSelectedConfigID(configID)
+	end
+	if talentsFrame.LoadSystem:GetSelectionID() ~= configID then
+		talentsFrame.LoadSystem:SetSelectionID(configID)
 	end
 	self:QueueRefresh()
 end
@@ -291,12 +333,20 @@ function BuildListMixin:ApplyLoadout(configID)
 		return
 	end
 
-	-- Open here (the first click of the double-click staged it): commit it, same as
-	-- Apply Changes. Reloading it instead would see "no changes" and never commit.
-	if self:GetSelectedConfigID() == configID and talentsFrame:HasAnyConfigChanges() then
-		self.editingConfigID = configID
+	local isOpenHere = self:GetSelectedConfigID() == configID and self.editingConfigID == configID
+
+	-- Opened here and edited: commit the edits into it, same as Apply Changes.
+	if isOpenHere and self.editsMade and talentsFrame:HasAnyConfigChanges() then
 		talentsFrame:ApplyConfig()
 		return
+	end
+
+	-- Opened here without edits (e.g. the first click of this double-click): drop the staged
+	-- copy and switch with the dropdown's own load-and-apply flow below, which records the
+	-- loadout as applied natively. (Reloading on top of the staged copy sees "no changes".)
+	if isOpenHere then
+		talentsFrame:RollbackConfig()
+		self.editingConfigID = nil
 	end
 
 	-- Already applied: reloading it would only throw away unsaved edits.
@@ -316,20 +366,33 @@ function BuildListMixin:ApplyLoadout(configID)
 
 	local function Finish()
 		talentsFrame.LoadSystem:SetSelectionID(configID)
+		-- Also finish it ourselves after the commit, in case Blizzard's bookkeeping doesn't.
+		self.editingConfigID = configID
+		self:SetPendingApply(configID)
 		local autoApply = true
 		local loadSuccess, changeError = talentsFrame:LoadConfigInternal(configID, autoApply)
 		if not loadSuccess then
+			self.editingConfigID = nil
+			self.pendingApplyConfigID = nil
 			talentsFrame:RollbackConfig()
 			Cancel()
 			talentsFrame:UpdateConfigButtonsState()
 			if changeError and changeError ~= "" then
 				UIErrorsFrame:AddExternalErrorMessage(changeError)
 			end
+		elseif not talentsFrame:IsCommitInProgress() then
+			-- No commit needed (talents already matched): finish now rather than waiting.
+			self:FinishPendingApply()
 		end
 		self:QueueRefresh()
 	end
 
-	self:ConfirmDiscardChanges(Finish, Cancel)
+	-- Nothing to lose if we just dropped an unedited copy opened here.
+	if isOpenHere then
+		Finish()
+	else
+		self:ConfirmDiscardChanges(Finish, Cancel)
+	end
 end
 
 function BuildListMixin:Refresh()
