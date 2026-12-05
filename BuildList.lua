@@ -1,37 +1,39 @@
 local _, ns = ...
 
-local PANEL_WIDTH = 170
-local PANEL_LEFT_INSET = 8
-local PANEL_TOP_INSET = -8
-local PANEL_BOTTOM_INSET = 86 -- clears the talent frame's bottom bar (bottomPadding 82)
+-- The panel lives in extra width added to the left side of PlayerSpellsFrame
+-- while the Talents tab is showing, so it never covers talent nodes.
+local PANEL_WIDTH = 180
+local TITLE_TOP_OFFSET = -44 -- clears the spec portrait in the frame's top-left corner
+local TALENTS_FRAME_INSET_X = 3 -- Blizzard insets TalentsFrame 3px each side (1618 vs 1612)
+local TALENTS_FRAME_INSET_Y = 4
 local ROW_HEIGHT = 24
 local HEADER_HEIGHT = 22
 
 local BuildListMixin = {}
 
-function BuildListMixin:Init(talentsFrame)
+function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
+	self.playerSpellsFrame = playerSpellsFrame
 	self.talentsFrame = talentsFrame
 
 	self:SetWidth(PANEL_WIDTH)
-	self:SetPoint("TOPLEFT", talentsFrame, "TOPLEFT", PANEL_LEFT_INSET, PANEL_TOP_INSET)
-	self:SetPoint("BOTTOMLEFT", talentsFrame, "BOTTOMLEFT", PANEL_LEFT_INSET, PANEL_BOTTOM_INSET)
-	-- Above the tree art, below Blizzard's dialogs/dropdowns.
-	self:SetFrameLevel(talentsFrame:GetFrameLevel() + 50)
+	self:SetPoint("TOPRIGHT", talentsFrame, "TOPLEFT", 0, 0)
+	self:SetPoint("BOTTOMRIGHT", talentsFrame, "BOTTOMLEFT", 0, 0)
+	self:SetFrameLevel(talentsFrame:GetFrameLevel())
 	self:EnableMouse(true)
 
 	local bg = self:CreateTexture(nil, "BACKGROUND")
 	bg:SetAllPoints()
-	bg:SetColorTexture(0, 0, 0, 0.55)
+	bg:SetColorTexture(0.04, 0.04, 0.04, 1)
 
 	local border = self:CreateTexture(nil, "BORDER")
 	border:SetPoint("TOPRIGHT")
 	border:SetPoint("BOTTOMRIGHT")
 	border:SetWidth(1)
-	border:SetColorTexture(1, 0.82, 0, 0.25)
+	border:SetColorTexture(1, 0.82, 0, 0.35)
 
 	local title = self:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-	title:SetPoint("TOPLEFT", 8, -8)
-	title:SetPoint("TOPRIGHT", -8, -8)
+	title:SetPoint("TOPLEFT", 10, TITLE_TOP_OFFSET)
+	title:SetPoint("TOPRIGHT", -10, TITLE_TOP_OFFSET)
 	title:SetJustifyH("LEFT")
 	title:SetText("Talent Builds")
 	self.Title = title
@@ -72,6 +74,46 @@ function BuildListMixin:Init(talentsFrame)
 	self:SetScript("OnEvent", self.OnEvent)
 	self:SetScript("OnShow", self.OnShow)
 	self:SetScript("OnHide", self.OnHide)
+
+	talentsFrame:HookScript("OnShow", function() self:UpdateLayout() end)
+	talentsFrame:HookScript("OnHide", function() self:UpdateLayout() end)
+	-- Tab changes can happen while the window is closed (no OnShow/OnHide), so also follow TabSet.
+	playerSpellsFrame:HookScript("OnShow", function() self:UpdateLayout() end)
+	EventRegistry:RegisterCallback("PlayerSpellsFrame.TabSet", function() self:UpdateLayout() end, self)
+	hooksecurefunc(playerSpellsFrame, "SetInspecting", function() self:UpdateLayout() end)
+	hooksecurefunc(playerSpellsFrame, "UpdateSize", function() self:UpdateLayout() end)
+	self:UpdateLayout()
+end
+
+function BuildListMixin:ShouldBeExpanded()
+	return self.talentsFrame:IsShown() and not self:IsInspecting()
+end
+
+-- Widen the window and pin the tree to the right while the Talents tab is up;
+-- restore Blizzard's layout otherwise (other tabs, inspecting).
+function BuildListMixin:UpdateLayout()
+	local playerSpellsFrame = self.playerSpellsFrame
+	local talentsFrame = self.talentsFrame
+	local expand = self:ShouldBeExpanded()
+	local baseWidth = tonumber(playerSpellsFrame.maximizedWidth) or 1618
+
+	-- Applied every time (cheap and idempotent): Blizzard's UpdateSize can reset
+	-- the width mid tab-switch, e.g. when leaving a minimized spellbook.
+	self.isExpanded = expand
+
+	talentsFrame:ClearAllPoints()
+	if expand then
+		talentsFrame:SetPoint("BOTTOMRIGHT", playerSpellsFrame, "BOTTOMRIGHT", -TALENTS_FRAME_INSET_X, TALENTS_FRAME_INSET_Y)
+		playerSpellsFrame:SetWidth(baseWidth + PANEL_WIDTH)
+		self:Show()
+	else
+		talentsFrame:SetPoint("BOTTOM", playerSpellsFrame, "BOTTOM", 0, TALENTS_FRAME_INSET_Y)
+		-- Talents is never minimized, but don't stomp the spellbook's minimized width.
+		if not playerSpellsFrame:IsMinimized() then
+			playerSpellsFrame:SetWidth(baseWidth)
+		end
+		self:Hide()
+	end
 end
 
 local REFRESH_EVENTS = {
@@ -120,19 +162,6 @@ function BuildListMixin:IsInspecting()
 end
 
 function BuildListMixin:Refresh()
-	-- Only meaningful for the player's own talents.
-	if self:IsInspecting() then
-		self.ScrollBox:Hide()
-		self.ScrollBar:Hide()
-		self.EmptyText:Hide()
-		self:SetAlpha(0)
-		self:EnableMouse(false)
-		return
-	end
-	self:SetAlpha(1)
-	self:EnableMouse(true)
-	self.ScrollBox:Show()
-
 	local specID = self:GetSpecID()
 	local activeConfigID = ns.GetActiveConfigID(specID)
 	local dataProvider = CreateDataProvider()
@@ -236,12 +265,9 @@ function ns.AttachBuildList()
 		return
 	end
 
-	local panel = CreateFrame("Frame", "FuriedLoadoutManagerBuildList", talentsFrame)
+	local panel = CreateFrame("Frame", "FuriedLoadoutManagerBuildList", PlayerSpellsFrame)
+	panel:Hide()
 	Mixin(panel, BuildListMixin)
-	panel:Init(talentsFrame)
+	panel:Init(PlayerSpellsFrame, talentsFrame)
 	ns.buildList = panel
-
-	if panel:IsVisible() then
-		panel:Refresh()
-	end
 end
