@@ -80,7 +80,15 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 	-- Tab changes can happen while the window is closed (no OnShow/OnHide), so also follow TabSet.
 	playerSpellsFrame:HookScript("OnShow", function() self:UpdateLayout() end)
 	EventRegistry:RegisterCallback("PlayerSpellsFrame.TabSet", function() self:UpdateLayout() end, self)
-	hooksecurefunc(playerSpellsFrame, "SetInspecting", function() self:UpdateLayout() end)
+	hooksecurefunc(playerSpellsFrame, "SetInspecting", function(_, _, inspectString)
+		-- Closing the window, a real inspect, or a chat talent link replaces our preview.
+		if self.previewString and inspectString ~= self.previewString then
+			self.previewString = nil
+			self.previewConfigID = nil
+		end
+		self:UpdateLayout()
+		self:QueueRefresh()
+	end)
 	hooksecurefunc(playerSpellsFrame, "UpdateSize", function() self:UpdateLayout() end)
 	-- Runs after every load/rollback/commit and dropdown change; keeps preview highlight in sync.
 	hooksecurefunc(talentsFrame, "UpdateConfigButtonsState", function() self:QueueRefresh() end)
@@ -165,21 +173,83 @@ function BuildListMixin:GetSpecID()
 	return PlayerUtil.GetCurrentSpecID()
 end
 
-function BuildListMixin:IsInspecting()
-	local talentsFrame = self.talentsFrame
-	return talentsFrame.IsInspecting and talentsFrame:IsInspecting()
+function BuildListMixin:IsPreviewing()
+	return self.previewConfigID ~= nil
 end
 
--- The loadout shown in Blizzard's dropdown (what the tree is showing / previewing).
+-- True only for a real inspect / someone else's build view, not our own preview.
+function BuildListMixin:IsInspecting()
+	local talentsFrame = self.talentsFrame
+	return talentsFrame:IsInspecting() and not self:IsPreviewing()
+end
+
+-- The loadout the tree is showing: the one being previewed, else the dropdown's selection.
 function BuildListMixin:GetSelectedConfigID()
+	if self.previewConfigID then
+		return self.previewConfigID
+	end
 	local loadSystem = self.talentsFrame.LoadSystem
 	return loadSystem and loadSystem:GetSelectionID()
 end
 
--- Mirrors the dropdown's load flow in ClassTalentsFrameMixin:InitializeLoadSystem.
--- autoApply=false stages the loadout as pending changes (preview, Apply Changes lights up);
--- autoApply=true loads and commits it, exactly like choosing it from the dropdown.
-function BuildListMixin:LoadLoadout(configID, autoApply)
+-- Serialize a saved loadout to an import string, the same way Blizzard's export does
+-- (ClassTalentImportExportMixin:GetLoadoutExportString), but for an arbitrary configID.
+function BuildListMixin:GetLoadoutImportString(configID, specID)
+	local talentsFrame = self.talentsFrame
+	local treeID = C_ClassTalents.GetTraitTreeForSpec(specID)
+	if not treeID then
+		return nil
+	end
+	local exportStream = ExportUtil.MakeExportDataStream()
+	local treeHash = C_Traits.GetTreeHash(treeID)
+	talentsFrame:WriteLoadoutHeader(exportStream, C_Traits.GetLoadoutSerializationVersion(), specID, treeHash)
+	talentsFrame:WriteLoadoutContent(exportStream, configID, treeID)
+	return exportStream:GetExportString()
+end
+
+-- Read-only preview using Blizzard's talent-link view (the same view as clicking a
+-- talent build link in chat). Nothing on the character changes: no pending changes,
+-- no Apply Changes button, no unsaved-changes prompt.
+function BuildListMixin:PreviewLoadout(configID)
+	local talentsFrame = self.talentsFrame
+	if not configID or talentsFrame:IsCommitInProgress() or configID == self.previewConfigID then
+		return
+	end
+
+	local specID = self:GetSpecID()
+	-- Previewing the applied loadout is just the live tree.
+	if configID == ns.GetActiveConfigID(specID) and not talentsFrame:HasAnyConfigChanges() then
+		self:EndPreview()
+		return
+	end
+
+	local ok, importString = pcall(self.GetLoadoutImportString, self, configID, specID)
+	if not ok or not importString then
+		UIErrorsFrame:AddExternalErrorMessage("Furied Loadout Manager: couldn't read that loadout.")
+		return
+	end
+
+	self.previewConfigID = configID
+	self.previewString = importString
+	self.playerSpellsFrame:SetInspectString(importString, UnitLevel("player"))
+	self:QueueRefresh()
+end
+
+function BuildListMixin:EndPreview()
+	if not self.previewString then
+		return
+	end
+	self.previewString = nil
+	self.previewConfigID = nil
+	self.playerSpellsFrame:SetInspectString(nil)
+	self:QueueRefresh()
+end
+
+-- Loads and commits a loadout, mirroring the dropdown's flow in
+-- ClassTalentsFrameMixin:InitializeLoadSystem (LoadConfigInternal with autoApply).
+function BuildListMixin:ApplyLoadout(configID)
+	self:EndPreview()
+
 	local talentsFrame = self.talentsFrame
 	if not configID or talentsFrame:IsCommitInProgress() then
 		return
@@ -188,8 +258,6 @@ function BuildListMixin:LoadLoadout(configID, autoApply)
 	if StaticPopup_IsCustomGenericConfirmationShown(talentsFrame) then
 		return
 	end
-
-	local alreadyPreviewing = self:GetSelectedConfigID() == configID
 
 	local function Cancel()
 		if talentsFrame.lastSelectedConfigID then
@@ -202,6 +270,7 @@ function BuildListMixin:LoadLoadout(configID, autoApply)
 
 	local function Finish()
 		talentsFrame.LoadSystem:SetSelectionID(configID)
+		local autoApply = true
 		local loadSuccess, changeError = talentsFrame:LoadConfigInternal(configID, autoApply)
 		if not loadSuccess then
 			talentsFrame:RollbackConfig()
@@ -215,12 +284,7 @@ function BuildListMixin:LoadLoadout(configID, autoApply)
 	end
 
 	local function ConfirmFinish()
-		-- The player already confirmed leaving Default Loadout when previewing this one.
-		if alreadyPreviewing then
-			Finish()
-		else
-			talentsFrame:CheckConfirmSwapFromDefault(Finish, Cancel)
-		end
+		talentsFrame:CheckConfirmSwapFromDefault(Finish, Cancel)
 	end
 
 	self.playerSpellsFrame:CheckConfirmResetAction(ConfirmFinish, Cancel)
@@ -293,16 +357,16 @@ end
 local function Row_OnClick(row)
 	local data = row.elementData
 	if data and data.kind == "blizzard" then
-		row.owner:LoadLoadout(data.configID, false)
+		row.owner:PreviewLoadout(data.configID)
 	end
 end
 
 -- With OnDoubleClick set, the second click of a double-click fires this instead of OnClick,
--- so a double-click is: preview (first click), then apply.
+-- so a double-click is: preview (first click), then end the preview and apply.
 local function Row_OnDoubleClick(row)
 	local data = row.elementData
 	if data and data.kind == "blizzard" then
-		row.owner:LoadLoadout(data.configID, true)
+		row.owner:ApplyLoadout(data.configID)
 	end
 end
 

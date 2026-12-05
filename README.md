@@ -2,12 +2,12 @@
 
 A retail World of Warcraft addon for storing more talent builds than the default client allows.
 
-## Current state (v0.2.0)
+## Current state (v0.2.1)
 
 - Adds a scrollable **Talent Builds** panel on the left of the Talents tab. While that tab is showing, the window is widened by the panel's width and the tree is shifted right, so the panel never covers talent nodes. Other tabs and inspect use Blizzard's normal layout.
 - Lists the current spec's Blizzard loadouts. The applied loadout has a gold bar; the loadout the tree is currently showing has a tinted background.
-- **Click** a loadout to preview it: it is staged as pending changes (same as Blizzard's flow), and the Apply Changes button applies it.
-- **Double-click** a loadout to load and apply it, exactly like picking it from the loadout dropdown.
+- **Click** a loadout to preview it read-only, using Blizzard's talent-link view. Nothing changes on the character, so there are no pending changes or prompts. Click the applied loadout to return to the live tree.
+- **Double-click** a loadout to end the preview, then load and apply it, exactly like picking it from the loadout dropdown.
 - Lists builds stored by the addon (`FuriedLoadoutManagerDB.builds[specID]`) under **Stored Builds**. Saving builds from the UI is not implemented yet.
 
 ## Install
