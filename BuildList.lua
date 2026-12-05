@@ -8,6 +8,7 @@ local TALENTS_FRAME_INSET_X = 3 -- Blizzard insets TalentsFrame 3px each side (1
 local TALENTS_FRAME_INSET_Y = 4
 local ROW_HEIGHT = 24
 local HEADER_HEIGHT = 22
+local DOUBLE_CLICK_SECONDS = 0.4
 
 local BuildListMixin = {}
 
@@ -192,9 +193,22 @@ function BuildListMixin:GetSelectedConfigID()
 	return loadSystem and loadSystem:GetSelectionID()
 end
 
--- Serialize a saved loadout to an import string, the same way Blizzard's export does
--- (ClassTalentImportExportMixin:GetLoadoutExportString), but for an arbitrary configID.
+-- Import string for a saved loadout. C_Traits.GenerateImportString reads the saved
+-- loadout on the client side and includes granted nodes and hero tree data, which
+-- C_Traits.GetNodeInfo does not report reliably for loadouts that aren't active.
+-- (Its spec header is the current spec, which is fine: we only list current-spec loadouts.)
 function BuildListMixin:GetLoadoutImportString(configID, specID)
+	if C_Traits.GenerateImportString then
+		local importString = C_Traits.GenerateImportString(configID)
+		if importString and importString ~= "" then
+			return importString
+		end
+	end
+	return self:BuildLoadoutImportString(configID, specID)
+end
+
+-- Fallback: serialize like ClassTalentImportExportMixin:GetLoadoutExportString, for any configID.
+function BuildListMixin:BuildLoadoutImportString(configID, specID)
 	local talentsFrame = self.talentsFrame
 	local treeID = C_ClassTalents.GetTraitTreeForSpec(specID)
 	if not treeID then
@@ -299,6 +313,32 @@ function BuildListMixin:Refresh()
 	local loadouts = ns.GetBlizzardLoadouts(specID)
 	local stored = ns.GetStoredBuilds(specID)
 
+	-- Rebuilding the data provider recycles row frames, which breaks double-clicks and
+	-- hover. If only highlight state changed, update the existing rows in place.
+	local signature = { tostring(specID) }
+	for _, loadout in ipairs(loadouts) do
+		table.insert(signature, "b" .. loadout.configID .. ":" .. loadout.name)
+	end
+	for _, build in ipairs(stored) do
+		table.insert(signature, "s:" .. tostring(build.name))
+	end
+	signature = table.concat(signature, "\31")
+
+	local current = self.ScrollBox:GetDataProvider()
+	if current and signature == self.listSignature then
+		for _, elementData in current:Enumerate() do
+			if elementData.kind == "blizzard" then
+				elementData.isActive = elementData.configID == activeConfigID
+				elementData.isSelected = elementData.configID == selectedConfigID
+			end
+		end
+		self.ScrollBox:ForEachFrame(function(row, elementData)
+			self:InitRow(row, elementData)
+		end)
+		return
+	end
+	self.listSignature = signature
+
 	if #loadouts > 0 then
 		dataProvider:Insert({ isHeader = true, text = "Loadouts" })
 		for _, loadout in ipairs(loadouts) do
@@ -354,20 +394,30 @@ local function Row_OnLeave()
 	GameTooltip:Hide()
 end
 
-local function Row_OnClick(row)
-	local data = row.elementData
-	if data and data.kind == "blizzard" then
-		row.owner:PreviewLoadout(data.configID)
+-- Double-clicks are detected by hand (same loadout clicked twice in quick succession)
+-- rather than with OnDoubleClick: entering preview re-lays out the window, and the
+-- engine's double-click only fires if both clicks hit the exact same frame.
+function BuildListMixin:OnRowClicked(data)
+	if not data or data.kind ~= "blizzard" then
+		return
+	end
+	local now = GetTime()
+	local isDoubleClick = self.lastClickConfigID == data.configID
+		and self.lastClickTime and (now - self.lastClickTime) <= DOUBLE_CLICK_SECONDS
+
+	if isDoubleClick then
+		self.lastClickConfigID = nil
+		self.lastClickTime = nil
+		self:ApplyLoadout(data.configID)
+	else
+		self.lastClickConfigID = data.configID
+		self.lastClickTime = now
+		self:PreviewLoadout(data.configID)
 	end
 end
 
--- With OnDoubleClick set, the second click of a double-click fires this instead of OnClick,
--- so a double-click is: preview (first click), then end the preview and apply.
-local function Row_OnDoubleClick(row)
-	local data = row.elementData
-	if data and data.kind == "blizzard" then
-		row.owner:ApplyLoadout(data.configID)
-	end
+local function Row_OnClick(row)
+	row.owner:OnRowClicked(row.elementData)
 end
 
 function BuildListMixin:InitRow(row, elementData)
@@ -378,7 +428,6 @@ function BuildListMixin:InitRow(row, elementData)
 		row:SetScript("OnEnter", Row_OnEnter)
 		row:SetScript("OnLeave", Row_OnLeave)
 		row:SetScript("OnClick", Row_OnClick)
-		row:SetScript("OnDoubleClick", Row_OnDoubleClick)
 	end
 	row.owner = self
 
