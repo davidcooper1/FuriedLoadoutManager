@@ -82,6 +82,8 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 	EventRegistry:RegisterCallback("PlayerSpellsFrame.TabSet", function() self:UpdateLayout() end, self)
 	hooksecurefunc(playerSpellsFrame, "SetInspecting", function() self:UpdateLayout() end)
 	hooksecurefunc(playerSpellsFrame, "UpdateSize", function() self:UpdateLayout() end)
+	-- Runs after every load/rollback/commit and dropdown change; keeps preview highlight in sync.
+	hooksecurefunc(talentsFrame, "UpdateConfigButtonsState", function() self:QueueRefresh() end)
 	self:UpdateLayout()
 end
 
@@ -135,7 +137,14 @@ function BuildListMixin:OnHide()
 end
 
 function BuildListMixin:OnEvent()
-	-- Several of these fire in bursts; coalesce into one refresh next frame.
+	self:QueueRefresh()
+end
+
+-- Several sources fire in bursts; coalesce into one refresh next frame.
+function BuildListMixin:QueueRefresh()
+	if not self:IsShown() then
+		return
+	end
 	if not self.refreshPending then
 		self.refreshPending = true
 		RunNextFrame(function()
@@ -161,9 +170,66 @@ function BuildListMixin:IsInspecting()
 	return talentsFrame.IsInspecting and talentsFrame:IsInspecting()
 end
 
+-- The loadout shown in Blizzard's dropdown (what the tree is showing / previewing).
+function BuildListMixin:GetSelectedConfigID()
+	local loadSystem = self.talentsFrame.LoadSystem
+	return loadSystem and loadSystem:GetSelectionID()
+end
+
+-- Mirrors the dropdown's load flow in ClassTalentsFrameMixin:InitializeLoadSystem.
+-- autoApply=false stages the loadout as pending changes (preview, Apply Changes lights up);
+-- autoApply=true loads and commits it, exactly like choosing it from the dropdown.
+function BuildListMixin:LoadLoadout(configID, autoApply)
+	local talentsFrame = self.talentsFrame
+	if not configID or talentsFrame:IsCommitInProgress() then
+		return
+	end
+	-- A confirmation (e.g. leaving Default Loadout) is already up; let the player answer it.
+	if StaticPopup_IsCustomGenericConfirmationShown(talentsFrame) then
+		return
+	end
+
+	local alreadyPreviewing = self:GetSelectedConfigID() == configID
+
+	local function Cancel()
+		if talentsFrame.lastSelectedConfigID then
+			talentsFrame.LoadSystem:SetSelectionID(talentsFrame.lastSelectedConfigID)
+		else
+			talentsFrame.LoadSystem:ClearSelection()
+		end
+		self:QueueRefresh()
+	end
+
+	local function Finish()
+		talentsFrame.LoadSystem:SetSelectionID(configID)
+		local loadSuccess, changeError = talentsFrame:LoadConfigInternal(configID, autoApply)
+		if not loadSuccess then
+			talentsFrame:RollbackConfig()
+			Cancel()
+			talentsFrame:UpdateConfigButtonsState()
+			if changeError and changeError ~= "" then
+				UIErrorsFrame:AddExternalErrorMessage(changeError)
+			end
+		end
+		self:QueueRefresh()
+	end
+
+	local function ConfirmFinish()
+		-- The player already confirmed leaving Default Loadout when previewing this one.
+		if alreadyPreviewing then
+			Finish()
+		else
+			talentsFrame:CheckConfirmSwapFromDefault(Finish, Cancel)
+		end
+	end
+
+	self.playerSpellsFrame:CheckConfirmResetAction(ConfirmFinish, Cancel)
+end
+
 function BuildListMixin:Refresh()
 	local specID = self:GetSpecID()
 	local activeConfigID = ns.GetActiveConfigID(specID)
+	local selectedConfigID = self:GetSelectedConfigID()
 	local dataProvider = CreateDataProvider()
 
 	local loadouts = ns.GetBlizzardLoadouts(specID)
@@ -177,6 +243,7 @@ function BuildListMixin:Refresh()
 				text = loadout.name,
 				configID = loadout.configID,
 				isActive = loadout.configID == activeConfigID,
+				isSelected = loadout.configID == selectedConfigID,
 			})
 		end
 	end
@@ -207,8 +274,12 @@ local function Row_OnEnter(row)
 	if data.kind == "blizzard" then
 		GameTooltip_AddNormalLine(GameTooltip, "Blizzard loadout")
 		if data.isActive then
-			GameTooltip_AddHighlightLine(GameTooltip, "Currently selected")
+			GameTooltip_AddHighlightLine(GameTooltip, "Currently applied")
+		elseif data.isSelected then
+			GameTooltip_AddHighlightLine(GameTooltip, "Previewing (not applied)")
 		end
+		GameTooltip_AddBlankLineToTooltip(GameTooltip)
+		GameTooltip_AddInstructionLine(GameTooltip, "Click to preview. Double-click to apply.")
 	else
 		GameTooltip_AddNormalLine(GameTooltip, "Stored by Furied Loadout Manager")
 	end
@@ -219,6 +290,22 @@ local function Row_OnLeave()
 	GameTooltip:Hide()
 end
 
+local function Row_OnClick(row)
+	local data = row.elementData
+	if data and data.kind == "blizzard" then
+		row.owner:LoadLoadout(data.configID, false)
+	end
+end
+
+-- With OnDoubleClick set, the second click of a double-click fires this instead of OnClick,
+-- so a double-click is: preview (first click), then apply.
+local function Row_OnDoubleClick(row)
+	local data = row.elementData
+	if data and data.kind == "blizzard" then
+		row.owner:LoadLoadout(data.configID, true)
+	end
+end
+
 function BuildListMixin:InitRow(row, elementData)
 	row.elementData = elementData
 
@@ -226,7 +313,10 @@ function BuildListMixin:InitRow(row, elementData)
 		row.flmInitialized = true
 		row:SetScript("OnEnter", Row_OnEnter)
 		row:SetScript("OnLeave", Row_OnLeave)
+		row:SetScript("OnClick", Row_OnClick)
+		row:SetScript("OnDoubleClick", Row_OnDoubleClick)
 	end
+	row.owner = self
 
 	if elementData.isHeader then
 		row.Text:SetFontObject("GameFontNormalSmall")
@@ -246,9 +336,10 @@ function BuildListMixin:InitRow(row, elementData)
 	row.Text:SetPoint("LEFT", 10, 0)
 	row.Text:SetText(elementData.text ~= "" and elementData.text or UNKNOWN)
 
+	-- Gold bar + gold text: applied. Tinted background: what the tree is showing (preview).
 	local active = elementData.isActive
-	row.Selected:SetShown(active)
 	row.SelectedBar:SetShown(active)
+	row.Selected:SetShown(elementData.isSelected)
 	if active then
 		row.Text:SetTextColor(NORMAL_FONT_COLOR:GetRGB())
 	else
