@@ -324,6 +324,20 @@ function BuildListMixin:Refresh()
 	local loadouts = ns.GetBlizzardLoadouts(specID)
 	local stored = ns.GetStoredBuilds(specID)
 
+	if self.previewConfigID then
+		local stillExists = false
+		for _, loadout in ipairs(loadouts) do
+			if loadout.configID == self.previewConfigID then
+				stillExists = true
+				break
+			end
+		end
+		if not stillExists then
+			self:EndPreview()
+			return
+		end
+	end
+
 	-- Rebuilding the data provider recycles row frames, which breaks double-clicks and
 	-- hover. If only highlight state changed, update the existing rows in place.
 	local signature = { tostring(specID) }
@@ -379,7 +393,18 @@ function BuildListMixin:Refresh()
 	self.EmptyText:SetShown(dataProvider:IsEmpty())
 end
 
-local function Row_OnEnter(row)
+-- Hover buttons: "+" (action TBD) and a gear that opens Blizzard's loadout settings.
+local function SetRowButtonsShown(row, shown)
+	local data = row.elementData
+	shown = shown and data and not data.isHeader
+	row.GearButton:SetShown(shown and data.kind == "blizzard")
+	row.PlusButton:SetShown(shown)
+
+	-- Keep the name clear of the buttons while they're visible.
+	row.Text:SetPoint("RIGHT", shown and row.PlusButton or row, shown and "LEFT" or "RIGHT", -4, 0)
+end
+
+local function Row_ShowTooltip(row)
 	local data = row.elementData
 	if not data or data.isHeader then
 		return
@@ -405,8 +430,64 @@ local function Row_OnEnter(row)
 	GameTooltip:Show()
 end
 
-local function Row_OnLeave()
+local function Row_OnEnter(row)
+	SetRowButtonsShown(row, true)
+	Row_ShowTooltip(row)
+end
+
+local function Row_OnLeave(row)
+	-- Moving onto one of the row's own buttons isn't leaving the row.
+	if row:IsMouseOver() then
+		return
+	end
 	GameTooltip:Hide()
+	SetRowButtonsShown(row, false)
+end
+
+local function RowButton_OnLeave(button)
+	local row = button:GetParent()
+	GameTooltip:Hide()
+	if row:IsMouseOver() then
+		Row_ShowTooltip(row)
+	else
+		SetRowButtonsShown(row, false)
+	end
+end
+
+local function GearButton_OnEnter(button)
+	GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
+	GameTooltip_SetTitle(GameTooltip, TALENT_FRAME_DROP_DOWN_TOOLTIP_EDIT or "Loadout Settings")
+	GameTooltip:Show()
+end
+
+local function GearButton_OnClick(button)
+	local row = button:GetParent()
+	row.owner:OpenLoadoutSettings(row.elementData)
+end
+
+local function PlusButton_OnEnter(button)
+	GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
+	GameTooltip_SetTitle(GameTooltip, "Coming soon")
+	GameTooltip:Show()
+end
+
+local function PlusButton_OnClick(button)
+	local row = button:GetParent()
+	row.owner:OnPlusClicked(row.elementData)
+end
+
+-- Same dialog as the gear icon in Blizzard's loadout dropdown (rename, action bars, delete...).
+function BuildListMixin:OpenLoadoutSettings(data)
+	if not data or data.kind ~= "blizzard" or not data.configID then
+		return
+	end
+	if ClassTalentLoadoutEditDialog then
+		ClassTalentLoadoutEditDialog:ShowDialog(data.configID)
+	end
+end
+
+-- Placeholder: behavior to be defined.
+function BuildListMixin:OnPlusClicked(data)
 end
 
 -- Double-clicks are detected by hand (same loadout clicked twice in quick succession)
@@ -443,8 +524,17 @@ function BuildListMixin:InitRow(row, elementData)
 		row:SetScript("OnEnter", Row_OnEnter)
 		row:SetScript("OnLeave", Row_OnLeave)
 		row:SetScript("OnClick", Row_OnClick)
+
+		row.GearButton:SetScript("OnEnter", GearButton_OnEnter)
+		row.GearButton:SetScript("OnLeave", RowButton_OnLeave)
+		row.GearButton:SetScript("OnClick", GearButton_OnClick)
+		row.PlusButton:SetScript("OnEnter", PlusButton_OnEnter)
+		row.PlusButton:SetScript("OnLeave", RowButton_OnLeave)
+		row.PlusButton:SetScript("OnClick", PlusButton_OnClick)
 	end
 	row.owner = self
+	-- Rows are recycled; only show buttons if the cursor is actually on this one.
+	SetRowButtonsShown(row, row:IsMouseOver())
 
 	if elementData.isHeader then
 		row.Text:SetFontObject("GameFontNormalSmall")

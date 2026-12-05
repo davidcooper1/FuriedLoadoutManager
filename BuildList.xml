@@ -29,6 +29,25 @@
 				</FontString>
 			</Layer>
 		</Layers>
+		<Frames>
+			<!-- Shown while the row is hovered. Right to left: gear, then plus. -->
+			<Button parentKey="GearButton" hidden="true" propagateMouseInput="Motion">
+				<Size x="16" y="16"/>
+				<Anchors>
+					<Anchor point="RIGHT" x="-4" y="0"/>
+				</Anchors>
+				<NormalTexture file="Interface\WorldMap\GEAR_64GREY" alpha="0.6"/>
+				<HighlightTexture file="Interface\WorldMap\GEAR_64GREY" alphaMode="ADD" alpha="0.6"/>
+			</Button>
+			<Button parentKey="PlusButton" hidden="true" propagateMouseInput="Motion">
+				<Size x="14" y="14"/>
+				<Anchors>
+					<Anchor point="RIGHT" relativeKey="$parent.GearButton" relativePoint="LEFT" x="-4" y="0"/>
+				</Anchors>
+				<NormalTexture file="Interface\PaperDollInfoFrame\Character-Plus" alpha="0.75"/>
+				<HighlightTexture file="Interface\PaperDollInfoFrame\Character-Plus" alphaMode="ADD" alpha="0.6"/>
+			</Button>
+		</Frames>
 		<HighlightTexture>
 			<Color r="1" g="1" b="1" a="0.08"/>
 		</HighlightTexture>
