@@ -110,6 +110,8 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 		end
 	end)
 	hooksecurefunc(talentsFrame, "SetCommitStarted", function(_, configID, reason)
+		-- Rows are disabled while talents are changing; update them when that starts/ends.
+		self:QueueRefresh()
 		if configID ~= nil then
 			return
 		end
@@ -462,6 +464,12 @@ function BuildListMixin:EditLoadout(configID)
 	end, Cancel)
 end
 
+-- True while a talent change (commit / cast bar) is in progress. The panel ignores
+-- clicks then, like Blizzard's loadout dropdown, which is disabled during commits.
+function BuildListMixin:IsChangingTalents()
+	return self.talentsFrame:IsCommitInProgress()
+end
+
 -- Any new user action in the panel bumps this, so delayed checks from an older apply
 -- never override something newer.
 function BuildListMixin:NextActionToken()
@@ -728,7 +736,7 @@ end
 -- Hover buttons: "+" (action TBD) and a gear that opens Blizzard's loadout settings.
 local function SetRowButtonsShown(row, shown)
 	local data = row.elementData
-	shown = shown and data and not data.isHeader
+	shown = shown and data and not data.isHeader and not (row.owner and row.owner:IsChangingTalents())
 	row.GearButton:SetShown(shown and data.kind == "blizzard")
 	row.PlusButton:SetShown(shown)
 
@@ -751,7 +759,9 @@ local function Row_ShowTooltip(row)
 			GameTooltip_AddHighlightLine(GameTooltip, "Open for editing (not applied)")
 		end
 		GameTooltip_AddBlankLineToTooltip(GameTooltip)
-		if data.isActive then
+		if row.owner:IsChangingTalents() then
+			GameTooltip_AddErrorLine(GameTooltip, "Unavailable while talents are being changed.")
+		elseif data.isActive then
 			GameTooltip_AddInstructionLine(GameTooltip, "Click to edit.")
 		else
 			GameTooltip_AddInstructionLine(GameTooltip, "Click to view and edit. Double-click to apply.")
@@ -794,6 +804,9 @@ end
 
 local function GearButton_OnClick(button)
 	local row = button:GetParent()
+	if row.owner:IsChangingTalents() then
+		return
+	end
 	row.owner:OpenLoadoutSettings(row.elementData)
 end
 
@@ -805,6 +818,9 @@ end
 
 local function PlusButton_OnClick(button)
 	local row = button:GetParent()
+	if row.owner:IsChangingTalents() then
+		return
+	end
 	row.owner:OnPlusClicked(row.elementData)
 end
 
@@ -826,7 +842,7 @@ end
 -- rather than with OnDoubleClick: opening a loadout rebuilds the tree and list, and the
 -- engine's double-click only fires if both clicks hit the exact same frame.
 function BuildListMixin:OnRowClicked(data)
-	if not data or data.kind ~= "blizzard" then
+	if not data or data.kind ~= "blizzard" or self:IsChangingTalents() then
 		return
 	end
 	local now = GetTime()
@@ -869,6 +885,7 @@ function BuildListMixin:InitRow(row, elementData)
 	SetRowButtonsShown(row, row:IsMouseOver())
 
 	if elementData.isHeader then
+		row:SetAlpha(1)
 		row.Text:SetFontObject("GameFontNormalSmall")
 		row.Text:SetText(elementData.text)
 		row.Text:SetTextColor(NORMAL_FONT_COLOR:GetRGB())
@@ -880,8 +897,11 @@ function BuildListMixin:InitRow(row, elementData)
 		return
 	end
 
+	-- Mouse stays enabled so the tooltip can explain why it's unavailable.
+	local busy = self:IsChangingTalents()
 	row:EnableMouse(true)
-	row:GetHighlightTexture():SetAlpha(1)
+	row:SetAlpha(busy and 0.45 or 1)
+	row:GetHighlightTexture():SetAlpha(busy and 0 or 1)
 	row.Text:SetFontObject("GameFontHighlightSmall")
 	row.Text:SetPoint("LEFT", 10, 0)
 	row.Text:SetText(elementData.text ~= "" and elementData.text or UNKNOWN)
