@@ -14,6 +14,10 @@ local DOUBLE_CLICK_SECONDS = 0.4
 local PENDING_APPLY_SECONDS = 10
 local PENDING_POLL_SECONDS = 0.25
 local VERIFY_DELAYS = { 0.5, 1.5, 3 }
+-- WoW rejects talent loads that come too close together ("You can't do that right now"),
+-- so loads from the panel are spaced out, latest click wins, and retried on failure.
+local MIN_LOAD_INTERVAL = 0.5
+local LOAD_RETRIES = 2
 -- Swapping loadouts makes Blizzard rebuild the whole tree (often twice, a frame or two
 -- apart), which flickers. Hide the tree's buttons/edges while that happens, then fade in.
 local TREE_SETTLE_FRAMES = 3   -- frames with no rebuild before showing the tree
@@ -290,9 +294,61 @@ function BuildListMixin:IsInspecting()
 end
 
 -- The loadout the tree is showing (the dropdown's selection).
+-- The loadout the tree is showing, or about to show if a load is waiting its turn.
 function BuildListMixin:GetSelectedConfigID()
+	if self.queuedLoadConfigID then
+		return self.queuedLoadConfigID
+	end
 	local loadSystem = self.talentsFrame.LoadSystem
 	return loadSystem and loadSystem:GetSelectionID()
+end
+
+-- Run a talent load now, or once MIN_LOAD_INTERVAL has passed since the last one.
+-- Only the most recent request is kept, so clicking through builds quickly loads just
+-- the last one.
+function BuildListMixin:QueueLoad(configID, loadFunc)
+	self.queuedLoadConfigID = configID
+	self.queuedLoadFunc = loadFunc
+	self:QueueRefresh()
+	self:ScheduleQueuedLoad()
+end
+
+function BuildListMixin:ScheduleQueuedLoad()
+	if self.queuedLoadTimerPending then
+		return
+	end
+	local wait = MIN_LOAD_INTERVAL - (GetTime() - (self.lastLoadTime or 0))
+	if self.talentsFrame:IsCommitInProgress() then
+		wait = math.max(wait, MIN_LOAD_INTERVAL)
+	end
+	if wait <= 0 then
+		self:RunQueuedLoad()
+		return
+	end
+	self.queuedLoadTimerPending = true
+	C_Timer.After(wait, function()
+		self.queuedLoadTimerPending = false
+		self:RunQueuedLoad()
+	end)
+end
+
+function BuildListMixin:RunQueuedLoad()
+	local loadFunc = self.queuedLoadFunc
+	if not loadFunc then
+		return
+	end
+	if self.talentsFrame:IsCommitInProgress() or (GetTime() - (self.lastLoadTime or 0)) < MIN_LOAD_INTERVAL then
+		self:ScheduleQueuedLoad()
+		return
+	end
+	self.queuedLoadConfigID = nil
+	self.queuedLoadFunc = nil
+	self.lastLoadTime = GetTime()
+	loadFunc()
+end
+
+function BuildListMixin:IsLoadQueued(configID)
+	return self.queuedLoadFunc ~= nil and self.queuedLoadConfigID == configID
 end
 
 -- Blizzard's "You will lose any pending changes" prompt, skipped when the only pending
@@ -316,49 +372,53 @@ end
 -- to it. Until then the applied build is unchanged.
 function BuildListMixin:EditLoadout(configID)
 	self:NextActionToken()
+	self.applyAfterLoadConfigID = nil -- a new click supersedes any earlier double-click
 	local talentsFrame = self.talentsFrame
-	if not configID or talentsFrame:IsCommitInProgress() then
+	if not configID then
 		return
 	end
 
 	local selectedConfigID = self:GetSelectedConfigID()
+	local loadSystemSelection = talentsFrame.LoadSystem:GetSelectionID()
 
-	-- The applied loadout: show it as-is. If another loadout was open, drop its staged edits.
+	-- The applied loadout: show it as-is. If another loadout was open (or about to be),
+	-- drop its staged edits.
 	if self:IsAppliedLoadout(configID) then
-		if selectedConfigID ~= configID then
+		if selectedConfigID ~= configID or loadSystemSelection ~= configID then
 			self:ConfirmDiscardChanges(function()
-				self.editingConfigID = nil
-				self.editsMade = false
-				self:HideTreeUntilSettled()
-				talentsFrame:RollbackConfig()
-				-- Opening the other loadout set Blizzard's "ready to apply" flag, which keeps
-				-- Apply Changes lit even with nothing staged. Rolling back doesn't clear it;
-				-- a load that needs no changes would (LoadConfigInternal), so match that.
-				talentsFrame.isConfigReadyToApply = false
-				talentsFrame.LoadSystem:SetSelectionID(configID)
-				talentsFrame:UpdateConfigButtonsState()
-				self:QueueRefresh()
+				if loadSystemSelection == configID and not talentsFrame:HasAnyConfigChanges() then
+					-- Only a queued load to cancel; the tree already shows this loadout.
+					self.queuedLoadConfigID = nil
+					self.queuedLoadFunc = nil
+					self:QueueRefresh()
+					return
+				end
+				self:QueueLoad(configID, function()
+					self.editingConfigID = nil
+					self.editsMade = false
+					self:HideTreeUntilSettled()
+					talentsFrame:RollbackConfig()
+					-- Opening the other loadout set Blizzard's "ready to apply" flag, which keeps
+					-- Apply Changes lit even with nothing staged. Rolling back doesn't clear it;
+					-- a load that needs no changes would (LoadConfigInternal), so match that.
+					talentsFrame.isConfigReadyToApply = false
+					talentsFrame.LoadSystem:SetSelectionID(configID)
+					talentsFrame:UpdateConfigButtonsState()
+					self:QueueRefresh()
+				end)
 			end)
 		end
 		self:QueueRefresh()
 		return
 	end
 
-	-- Already open: keep the edits made so far.
-	if selectedConfigID == configID and self.editingConfigID == configID then
+	-- Already open (or about to be): keep the edits made so far.
+	if selectedConfigID == configID and (self.editingConfigID == configID or self:IsLoadQueued(configID)) then
 		return
 	end
 
-	local function Restore()
-		if selectedConfigID then
-			talentsFrame.LoadSystem:SetSelectionID(selectedConfigID)
-		else
-			talentsFrame.LoadSystem:ClearSelection()
-		end
-		self:QueueRefresh()
-	end
-
-	local function Stage()
+	local function Stage(attempt)
+		local previousSelection = talentsFrame.LoadSystem:GetSelectionID()
 		self.editingConfigID = configID
 		self.editsMade = false
 		self:HideTreeUntilSettled()
@@ -369,17 +429,37 @@ function BuildListMixin:EditLoadout(configID)
 		if not loadSuccess then
 			self.editingConfigID = nil
 			talentsFrame:RollbackConfig()
-			Restore()
+			if previousSelection then
+				talentsFrame.LoadSystem:SetSelectionID(previousSelection)
+			else
+				talentsFrame.LoadSystem:ClearSelection()
+			end
 			talentsFrame:UpdateConfigButtonsState()
+			-- Most likely too soon after another load: try again shortly, unless a newer
+			-- click has replaced this one.
+			if attempt < LOAD_RETRIES and not self.queuedLoadFunc then
+				self:QueueLoad(configID, function() Stage(attempt + 1) end)
+				return
+			end
 			if changeError and changeError ~= "" then
 				UIErrorsFrame:AddExternalErrorMessage(changeError)
 			end
+		elseif self.applyAfterLoadConfigID == configID then
+			-- A double-click landed while this load was waiting its turn.
+			self.applyAfterLoadConfigID = nil
+			self:CommitOpenedLoadout(configID, 0)
 		end
 		self:QueueRefresh()
 	end
 
+	local function Cancel()
+		self:QueueRefresh()
+	end
+
 	-- No "leave Default Loadout" prompt: nothing is applied until Apply Changes.
-	self:ConfirmDiscardChanges(Stage, Restore)
+	self:ConfirmDiscardChanges(function()
+		self:QueueLoad(configID, function() Stage(0) end)
+	end, Cancel)
 end
 
 -- Any new user action in the panel bumps this, so delayed checks from an older apply
@@ -479,6 +559,12 @@ function BuildListMixin:ApplyLoadout(configID)
 		return
 	end
 
+	-- The first click's load is still waiting its turn: apply once it has run.
+	if self:IsLoadQueued(configID) then
+		self.applyAfterLoadConfigID = configID
+		return
+	end
+
 	local isOpenHere = self:GetSelectedConfigID() == configID and self.editingConfigID == configID
 
 	-- Opened here (e.g. by the first click of this double-click): commit it, same as
@@ -528,7 +614,9 @@ function BuildListMixin:ApplyLoadout(configID)
 		self:QueueRefresh()
 	end
 
-	self:ConfirmDiscardChanges(Finish, Cancel)
+	self:ConfirmDiscardChanges(function()
+		self:QueueLoad(configID, Finish)
+	end, Cancel)
 end
 
 -- The staged load from the first click can still be settling when the second click
@@ -545,8 +633,18 @@ function BuildListMixin:CommitOpenedLoadout(configID, attempt)
 		return
 	end
 
+	-- Too soon after the load that opened it: WoW would reject the commit.
+	local sinceLoad = GetTime() - (self.lastLoadTime or 0)
+	if sinceLoad < MIN_LOAD_INTERVAL then
+		C_Timer.After(MIN_LOAD_INTERVAL - sinceLoad, function()
+			self:CommitOpenedLoadout(configID, attempt)
+		end)
+		return
+	end
+
 	if talentsFrame:HasAnyConfigChanges() then
 		-- The CommitConfig hook records the pending apply.
+		self.lastLoadTime = GetTime()
 		talentsFrame:ApplyConfig()
 	elseif self:IsAppliedLoadout(configID) then
 		-- Opening it needed no changes, so Blizzard already applied it.
