@@ -14,6 +14,12 @@ local DOUBLE_CLICK_SECONDS = 0.4
 local PENDING_APPLY_SECONDS = 10
 local PENDING_POLL_SECONDS = 0.25
 local VERIFY_DELAYS = { 0.5, 1.5, 3 }
+-- Swapping loadouts makes Blizzard rebuild the whole tree (often twice, a frame or two
+-- apart), which flickers. Hide the tree's buttons/edges while that happens, then fade in.
+local TREE_SETTLE_FRAMES = 3   -- frames with no rebuild before showing the tree
+local TREE_MIN_HIDE_SECONDS = 0.08
+local TREE_MAX_HIDE_SECONDS = 0.4
+local TREE_FADE_IN_SECONDS = 0.12
 
 local BuildListMixin = {}
 
@@ -112,6 +118,7 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 		end
 	end)
 	hooksecurefunc(playerSpellsFrame, "UpdateSize", function() self:UpdateLayout() end)
+	EventRegistry:RegisterCallback("TalentFrameBase.ButtonsUpdated", self.OnTreeRebuilt, self)
 	-- Every player edit (purchase, refund, choice, reset) goes through AttemptConfigOperation.
 	-- Loading a loadout doesn't, so this tells real edits apart from just opening a loadout.
 	hooksecurefunc(talentsFrame, "AttemptConfigOperation", function()
@@ -171,6 +178,73 @@ end
 
 function BuildListMixin:OnHide()
 	FrameUtil.UnregisterFrameForEvents(self, REFRESH_EVENTS)
+	self:ShowTreeNow()
+end
+
+-- Hide the tree (buttons, edges, gates all live in ButtonsParent) until Blizzard has
+-- stopped rebuilding it, then fade it back in. Always restored within TREE_MAX_HIDE_SECONDS.
+function BuildListMixin:HideTreeUntilSettled()
+	local buttonsParent = self.talentsFrame.ButtonsParent
+	if not buttonsParent then
+		return
+	end
+
+	local fader = self.treeFader
+	if not fader then
+		fader = CreateFrame("Frame", nil, self)
+		fader:Hide()
+		fader:SetScript("OnUpdate", function() self:UpdateTreeFade() end)
+		self.treeFader = fader
+	end
+
+	buttonsParent:SetAlpha(0)
+	self.treeFadeStart = GetTime()
+	self.treeFadeFramesQuiet = 0
+	self.treeFadeInStart = nil
+	fader:Show()
+end
+
+function BuildListMixin:OnTreeRebuilt()
+	if self.treeFader and self.treeFader:IsShown() then
+		-- Another rebuild: keep waiting (and hide again if we'd started fading in).
+		self.treeFadeFramesQuiet = 0
+		if self.treeFadeInStart then
+			self.treeFadeInStart = nil
+			self.talentsFrame.ButtonsParent:SetAlpha(0)
+		end
+	end
+end
+
+function BuildListMixin:UpdateTreeFade()
+	local buttonsParent = self.talentsFrame.ButtonsParent
+	local now = GetTime()
+
+	if not self.treeFadeInStart then
+		self.treeFadeFramesQuiet = self.treeFadeFramesQuiet + 1
+		local hiddenFor = now - self.treeFadeStart
+		local settled = self.treeFadeFramesQuiet >= TREE_SETTLE_FRAMES and hiddenFor >= TREE_MIN_HIDE_SECONDS
+		if settled or hiddenFor >= TREE_MAX_HIDE_SECONDS then
+			self.treeFadeInStart = now
+		end
+		return
+	end
+
+	local alpha = math.min(1, (now - self.treeFadeInStart) / TREE_FADE_IN_SECONDS)
+	buttonsParent:SetAlpha(alpha)
+	if alpha >= 1 or (now - self.treeFadeStart) >= TREE_MAX_HIDE_SECONDS + TREE_FADE_IN_SECONDS then
+		self:ShowTreeNow()
+	end
+end
+
+function BuildListMixin:ShowTreeNow()
+	if self.treeFader then
+		self.treeFader:Hide()
+	end
+	self.treeFadeInStart = nil
+	local buttonsParent = self.talentsFrame and self.talentsFrame.ButtonsParent
+	if buttonsParent then
+		buttonsParent:SetAlpha(1)
+	end
 end
 
 function BuildListMixin:OnEvent()
@@ -247,6 +321,7 @@ function BuildListMixin:EditLoadout(configID)
 			self:ConfirmDiscardChanges(function()
 				self.editingConfigID = nil
 				self.editsMade = false
+				self:HideTreeUntilSettled()
 				talentsFrame:RollbackConfig()
 				-- Opening the other loadout set Blizzard's "ready to apply" flag, which keeps
 				-- Apply Changes lit even with nothing staged. Rolling back doesn't clear it;
@@ -278,9 +353,11 @@ function BuildListMixin:EditLoadout(configID)
 	local function Stage()
 		self.editingConfigID = configID
 		self.editsMade = false
+		self:HideTreeUntilSettled()
 		talentsFrame.LoadSystem:SetSelectionID(configID)
 		local autoApply = false
-		local loadSuccess, changeError = talentsFrame:LoadConfigInternal(configID, autoApply)
+		local skipAnimation = true
+		local loadSuccess, changeError = talentsFrame:LoadConfigInternal(configID, autoApply, skipAnimation)
 		if not loadSuccess then
 			self.editingConfigID = nil
 			talentsFrame:RollbackConfig()
