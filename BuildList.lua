@@ -231,8 +231,8 @@ function BuildListMixin:PreviewLoadout(configID)
 	end
 
 	local specID = self:GetSpecID()
-	-- Previewing the applied loadout is just the live tree.
-	if configID == ns.GetActiveConfigID(specID) and not talentsFrame:HasAnyConfigChanges() then
+	-- The loadout you're using opens in the normal, editable tree (keeping any pending edits).
+	if self:IsAppliedLoadout(configID) then
 		self:EndPreview()
 		return
 	end
@@ -251,6 +251,10 @@ function BuildListMixin:PreviewLoadout(configID)
 	self:QueueRefresh()
 end
 
+function BuildListMixin:IsAppliedLoadout(configID)
+	return configID ~= nil and configID == ns.GetActiveConfigID(self:GetSpecID())
+end
+
 function BuildListMixin:EndPreview()
 	if not self.previewString then
 		return
@@ -265,6 +269,11 @@ end
 -- ClassTalentsFrameMixin:InitializeLoadSystem (LoadConfigInternal with autoApply).
 function BuildListMixin:ApplyLoadout(configID)
 	self:EndPreview()
+
+	-- Already applied: reloading it would only throw away unsaved edits.
+	if self:IsAppliedLoadout(configID) then
+		return
+	end
 
 	local talentsFrame = self.talentsFrame
 	if not configID or talentsFrame:IsCommitInProgress() then
@@ -385,7 +394,11 @@ local function Row_OnEnter(row)
 			GameTooltip_AddHighlightLine(GameTooltip, "Previewing (not applied)")
 		end
 		GameTooltip_AddBlankLineToTooltip(GameTooltip)
-		GameTooltip_AddInstructionLine(GameTooltip, "Click to preview. Double-click to apply.")
+		if data.isActive then
+			GameTooltip_AddInstructionLine(GameTooltip, "Click to edit.")
+		else
+			GameTooltip_AddInstructionLine(GameTooltip, "Click to preview. Double-click to apply.")
+		end
 	else
 		GameTooltip_AddNormalLine(GameTooltip, "Stored by Furied Loadout Manager")
 	end
