@@ -12,6 +12,8 @@ local DOUBLE_CLICK_SECONDS = 0.4
 -- A pending apply only counts for a commit that finishes this soon after it started
 -- (Blizzard's own commit timeout is 6s), so a stale one can't mark the wrong loadout.
 local PENDING_APPLY_SECONDS = 10
+local PENDING_POLL_SECONDS = 0.25
+local VERIFY_DELAYS = { 0.5, 1.5, 3 }
 
 local BuildListMixin = {}
 
@@ -102,7 +104,9 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 			return
 		end
 		if reason == TalentFrameBaseMixin.CommitUpdateReasons.CommitSucceeded then
-			self:FinishPendingApply()
+			if self.pendingApplyConfigID then
+				self:FinishPendingApply()
+			end
 		elseif reason == TalentFrameBaseMixin.CommitUpdateReasons.CommitFailed then
 			self.pendingApplyConfigID = nil
 		end
@@ -169,16 +173,7 @@ function BuildListMixin:OnHide()
 	FrameUtil.UnregisterFrameForEvents(self, REFRESH_EVENTS)
 end
 
-function BuildListMixin:OnEvent(event)
-	-- Backup for FinishPendingApply in case the commit-succeeded hook is missed.
-	if event == "TRAIT_CONFIG_UPDATED" and self.pendingApplyConfigID then
-		RunNextFrame(function()
-			local talentsFrame = self.talentsFrame
-			if self.pendingApplyConfigID and not talentsFrame:IsCommitInProgress() and not talentsFrame:HasAnyConfigChanges() then
-				self:FinishPendingApply()
-			end
-		end)
-	end
+function BuildListMixin:OnEvent()
 	self:QueueRefresh()
 end
 
@@ -238,6 +233,7 @@ end
 -- Apply Changes then commits with it selected, saving the edits into it and switching
 -- to it. Until then the applied build is unchanged.
 function BuildListMixin:EditLoadout(configID)
+	self:NextActionToken()
 	local talentsFrame = self.talentsFrame
 	if not configID or talentsFrame:IsCommitInProgress() then
 		return
@@ -297,25 +293,50 @@ function BuildListMixin:EditLoadout(configID)
 	self:ConfirmDiscardChanges(Stage, Restore)
 end
 
+-- Any new user action in the panel bumps this, so delayed checks from an older apply
+-- never override something newer.
+function BuildListMixin:NextActionToken()
+	self.actionToken = (self.actionToken or 0) + 1
+	return self.actionToken
+end
+
+-- Remember which loadout a commit is saving into, then watch until the talent-change
+-- cast is done (no commit in progress, nothing staged) and finish it. This doesn't rely
+-- on any single Blizzard callback; the commit-succeeded hook may just finish it sooner.
 function BuildListMixin:SetPendingApply(configID)
 	self.pendingApplyConfigID = configID
 	self.pendingApplyTime = GetTime()
+	self.pendingApplySawCommit = false
+	local token = self:NextActionToken()
+
+	if self.pendingApplyTicker then
+		self.pendingApplyTicker:Cancel()
+	end
+	self.pendingApplyTicker = C_Timer.NewTicker(PENDING_POLL_SECONDS, function(ticker)
+		if self.actionToken ~= token or self.pendingApplyConfigID ~= configID then
+			ticker:Cancel()
+			return
+		end
+		local talentsFrame = self.talentsFrame
+		if talentsFrame:IsCommitInProgress() then
+			self.pendingApplySawCommit = true
+			return
+		end
+		if GetTime() - self.pendingApplyTime > PENDING_APPLY_SECONDS then
+			ticker:Cancel()
+			self.pendingApplyConfigID = nil
+			return
+		end
+		-- Done once the cast has run (or the change needed no cast) and nothing is staged.
+		local settled = self.pendingApplySawCommit or (GetTime() - self.pendingApplyTime) > 1
+		if settled and not talentsFrame:HasAnyConfigChanges() then
+			ticker:Cancel()
+			self:FinishPendingApply()
+		end
+	end)
 end
 
--- After a commit that saved into a loadout opened here: mark it applied (what the dropdown
--- shows next time, and the panel's gold bar) and make sure it's selected in the dropdown.
-function BuildListMixin:FinishPendingApply()
-	local configID = self.pendingApplyConfigID
-	local isFresh = self.pendingApplyTime and (GetTime() - self.pendingApplyTime) <= PENDING_APPLY_SECONDS
-	self.pendingApplyConfigID = nil
-	self.pendingApplyTime = nil
-	self.editingConfigID = nil
-	self.editsMade = false
-	if not configID or not isFresh then
-		self:QueueRefresh()
-		return
-	end
-
+function BuildListMixin:MarkAppliedAndSelected(configID)
 	local talentsFrame = self.talentsFrame
 	if not self:IsAppliedLoadout(configID) then
 		talentsFrame:CheckUpdateLastSelectedConfigID(configID)
@@ -326,8 +347,44 @@ function BuildListMixin:FinishPendingApply()
 	self:QueueRefresh()
 end
 
+-- After a commit that saved into a loadout opened here: mark it applied (what the dropdown
+-- shows next time, and the panel's gold bar) and make sure it's selected in the dropdown.
+-- Then re-check a few times, since Blizzard may reset the selection after the cast ends.
+function BuildListMixin:FinishPendingApply()
+	local configID = self.pendingApplyConfigID
+	local isFresh = self.pendingApplyTime and (GetTime() - self.pendingApplyTime) <= PENDING_APPLY_SECONDS
+	self.pendingApplyConfigID = nil
+	self.pendingApplyTime = nil
+	if self.pendingApplyTicker then
+		self.pendingApplyTicker:Cancel()
+		self.pendingApplyTicker = nil
+	end
+	self.editingConfigID = nil
+	self.editsMade = false
+	if not configID or not isFresh then
+		self:QueueRefresh()
+		return
+	end
+
+	self:MarkAppliedAndSelected(configID)
+
+	local token = self.actionToken
+	for _, delay in ipairs(VERIFY_DELAYS) do
+		C_Timer.After(delay, function()
+			local talentsFrame = self.talentsFrame
+			if self.actionToken ~= token or talentsFrame:IsCommitInProgress() or talentsFrame:HasAnyConfigChanges() then
+				return
+			end
+			if not self:IsAppliedLoadout(configID) or talentsFrame.LoadSystem:GetSelectionID() ~= configID then
+				self:MarkAppliedAndSelected(configID)
+			end
+		end)
+	end
+end
+
 -- Double click. Saves and switches to the loadout.
 function BuildListMixin:ApplyLoadout(configID)
+	self:NextActionToken()
 	local talentsFrame = self.talentsFrame
 	if not configID or talentsFrame:IsCommitInProgress() then
 		return
@@ -335,18 +392,13 @@ function BuildListMixin:ApplyLoadout(configID)
 
 	local isOpenHere = self:GetSelectedConfigID() == configID and self.editingConfigID == configID
 
-	-- Opened here and edited: commit the edits into it, same as Apply Changes.
-	if isOpenHere and self.editsMade and talentsFrame:HasAnyConfigChanges() then
-		talentsFrame:ApplyConfig()
-		return
-	end
-
-	-- Opened here without edits (e.g. the first click of this double-click): drop the staged
-	-- copy and switch with the dropdown's own load-and-apply flow below, which records the
-	-- loadout as applied natively. (Reloading on top of the staged copy sees "no changes".)
+	-- Opened here (e.g. by the first click of this double-click): commit it, same as
+	-- Apply Changes, and let FinishPendingApply mark it applied and selected. Loading it
+	-- again instead would be a second load right after the first, which WoW rejects
+	-- ("You can't do that right now"), and on top of the staged copy it sees "no changes".
 	if isOpenHere then
-		talentsFrame:RollbackConfig()
-		self.editingConfigID = nil
+		self:CommitOpenedLoadout(configID, 0)
+		return
 	end
 
 	-- Already applied: reloading it would only throw away unsaved edits.
@@ -387,11 +439,38 @@ function BuildListMixin:ApplyLoadout(configID)
 		self:QueueRefresh()
 	end
 
-	-- Nothing to lose if we just dropped an unedited copy opened here.
-	if isOpenHere then
-		Finish()
+	self:ConfirmDiscardChanges(Finish, Cancel)
+end
+
+-- The staged load from the first click can still be settling when the second click
+-- lands; retry briefly rather than issuing another load.
+local COMMIT_RETRY_SECONDS = 0.25
+local COMMIT_MAX_RETRIES = 8
+
+function BuildListMixin:CommitOpenedLoadout(configID, attempt)
+	local talentsFrame = self.talentsFrame
+	if self:GetSelectedConfigID() ~= configID or self.editingConfigID ~= configID then
+		return -- something else changed the selection meanwhile
+	end
+	if talentsFrame:IsCommitInProgress() then
+		return
+	end
+
+	if talentsFrame:HasAnyConfigChanges() then
+		-- The CommitConfig hook records the pending apply.
+		talentsFrame:ApplyConfig()
+	elseif self:IsAppliedLoadout(configID) then
+		-- Opening it needed no changes, so Blizzard already applied it.
+		self.editingConfigID = nil
+		self:QueueRefresh()
+	elseif attempt < COMMIT_MAX_RETRIES then
+		C_Timer.After(COMMIT_RETRY_SECONDS, function()
+			self:CommitOpenedLoadout(configID, attempt + 1)
+		end)
 	else
-		self:ConfirmDiscardChanges(Finish, Cancel)
+		-- Talents already match this loadout: just record it as applied.
+		self:SetPendingApply(configID)
+		self:FinishPendingApply()
 	end
 end
 
