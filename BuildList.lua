@@ -94,6 +94,13 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 		end
 	end)
 	hooksecurefunc(playerSpellsFrame, "UpdateSize", function() self:UpdateLayout() end)
+	-- Every player edit (purchase, refund, choice, reset) goes through AttemptConfigOperation.
+	-- Loading a loadout doesn't, so this tells real edits apart from just opening a loadout.
+	hooksecurefunc(talentsFrame, "AttemptConfigOperation", function()
+		if self.editingConfigID then
+			self.editsMade = true
+		end
+	end)
 	-- Runs after every load/rollback/commit and dropdown change; keeps the highlight in sync.
 	hooksecurefunc(talentsFrame, "UpdateConfigButtonsState", function() self:QueueRefresh() end)
 	self:UpdateLayout()
@@ -188,6 +195,16 @@ function BuildListMixin:GetSelectedConfigID()
 	return loadSystem and loadSystem:GetSelectionID()
 end
 
+-- Blizzard's "You will lose any pending changes" prompt, skipped when the only pending
+-- changes are a loadout opened from this panel with no edits made to it.
+function BuildListMixin:ConfirmDiscardChanges(callback, cancelCallback)
+	if self.editingConfigID and not self.editsMade then
+		callback()
+	else
+		self.playerSpellsFrame:CheckConfirmResetAction(callback, cancelCallback)
+	end
+end
+
 function BuildListMixin:IsAppliedLoadout(configID)
 	return configID ~= nil and configID == ns.GetActiveConfigID(self:GetSpecID())
 end
@@ -207,11 +224,15 @@ function BuildListMixin:EditLoadout(configID)
 
 	-- The applied loadout: show it as-is. If another loadout was open, drop its staged edits.
 	if self:IsAppliedLoadout(configID) then
-		self.editingConfigID = nil
 		if selectedConfigID ~= configID then
-			talentsFrame:RollbackConfig()
-			talentsFrame.LoadSystem:SetSelectionID(configID)
-			talentsFrame:UpdateConfigButtonsState()
+			self:ConfirmDiscardChanges(function()
+				self.editingConfigID = nil
+				self.editsMade = false
+				talentsFrame:RollbackConfig()
+				talentsFrame.LoadSystem:SetSelectionID(configID)
+				talentsFrame:UpdateConfigButtonsState()
+				self:QueueRefresh()
+			end)
 		end
 		self:QueueRefresh()
 		return
@@ -233,6 +254,7 @@ function BuildListMixin:EditLoadout(configID)
 
 	local function Stage()
 		self.editingConfigID = configID
+		self.editsMade = false
 		talentsFrame.LoadSystem:SetSelectionID(configID)
 		local autoApply = false
 		local loadSuccess, changeError = talentsFrame:LoadConfigInternal(configID, autoApply)
@@ -249,12 +271,13 @@ function BuildListMixin:EditLoadout(configID)
 	end
 
 	-- No "leave Default Loadout" prompt: nothing is applied until Apply Changes.
-	self.playerSpellsFrame:CheckConfirmResetAction(Stage, Restore)
+	self:ConfirmDiscardChanges(Stage, Restore)
 end
 
 function BuildListMixin:OnCommitSucceeded()
 	local configID = self.editingConfigID
 	self.editingConfigID = nil
+	self.editsMade = false
 	if configID and self:GetSelectedConfigID() == configID and not self:IsAppliedLoadout(configID) then
 		self.talentsFrame:CheckUpdateLastSelectedConfigID(configID)
 	end
@@ -306,7 +329,7 @@ function BuildListMixin:ApplyLoadout(configID)
 		self:QueueRefresh()
 	end
 
-	self.playerSpellsFrame:CheckConfirmResetAction(Finish, Cancel)
+	self:ConfirmDiscardChanges(Finish, Cancel)
 end
 
 function BuildListMixin:Refresh()
