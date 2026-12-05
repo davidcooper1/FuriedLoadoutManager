@@ -248,6 +248,10 @@ function BuildListMixin:EditLoadout(configID)
 				self.editingConfigID = nil
 				self.editsMade = false
 				talentsFrame:RollbackConfig()
+				-- Opening the other loadout set Blizzard's "ready to apply" flag, which keeps
+				-- Apply Changes lit even with nothing staged. Rolling back doesn't clear it;
+				-- a load that needs no changes would (LoadConfigInternal), so match that.
+				talentsFrame.isConfigReadyToApply = false
 				talentsFrame.LoadSystem:SetSelectionID(configID)
 				talentsFrame:UpdateConfigButtonsState()
 				self:QueueRefresh()
