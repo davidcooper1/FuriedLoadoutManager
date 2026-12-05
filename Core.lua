@@ -2,31 +2,147 @@ local addonName, ns = ...
 
 ns.name = addonName
 
--- Saved variable layout:
+-- Saved variable layout (per character, keyed by player GUID):
 -- FuriedLoadoutManagerDB = {
---     version = 1,
---     builds = {
---         [specID] = { { name = "Raid ST", importString = "C0PA..." }, ... },
+--     version = 2,
+--     characters = {
+--         [guid] = {
+--             loadouts = {
+--                 -- A Blizzard loadout that has local variations.
+--                 [configID] = {
+--                     specID = 65,
+--                     name = "Raid",        -- last known name, for messages only
+--                     base = "C0PA...",     -- hidden "base" build: the loadout's own talents
+--                     active = "base",      -- what the Blizzard loadout currently holds:
+--                                           -- "base" or a variation id
+--                     collapsed = false,
+--                     nextID = 3,
+--                     variations = {
+--                         { id = 1, name = "Raid - AoE", importString = "C0PA..." },
+--                     },
+--                 },
+--             },
+--         },
 --     },
 -- }
-local DB_VERSION = 1
+--
+-- Variations are applied by saving their talents into the parent Blizzard loadout, so
+-- they share its action bars. All talent strings here come from
+-- C_Traits.GenerateImportString(savedConfigID), so they compare consistently.
+local DB_VERSION = 2
 
 local function InitDB()
 	if type(FuriedLoadoutManagerDB) ~= "table" then
 		FuriedLoadoutManagerDB = {}
 	end
 	local db = FuriedLoadoutManagerDB
-	db.version = db.version or DB_VERSION
-	db.builds = db.builds or {}
+	db.version = DB_VERSION
+	db.builds = nil -- unused v1 field
+	db.characters = db.characters or {}
 	ns.db = db
 end
 
--- Builds stored by this addon for a spec (beyond the Blizzard loadout cap).
-function ns.GetStoredBuilds(specID)
-	if not ns.db or not specID then
-		return {}
+function ns.GetCharacterDB()
+	local guid = UnitGUID("player")
+	if not ns.db or not guid then
+		return nil
 	end
-	return ns.db.builds[specID] or {}
+	local char = ns.db.characters[guid]
+	if not char then
+		char = { loadouts = {} }
+		ns.db.characters[guid] = char
+	end
+	char.loadouts = char.loadouts or {}
+	return char
+end
+
+-- The variation record for a Blizzard loadout, or nil if it has none.
+function ns.GetLoadoutRecord(configID)
+	local char = ns.GetCharacterDB()
+	return char and configID and char.loadouts[configID] or nil
+end
+
+function ns.CreateLoadoutRecord(configID, specID, name, baseString)
+	local char = ns.GetCharacterDB()
+	if not char then
+		return nil
+	end
+	local record = {
+		specID = specID,
+		name = name,
+		base = baseString,
+		active = "base",
+		collapsed = false,
+		nextID = 1,
+		variations = {},
+	}
+	char.loadouts[configID] = record
+	return record
+end
+
+function ns.DeleteLoadoutRecord(configID)
+	local char = ns.GetCharacterDB()
+	if char then
+		char.loadouts[configID] = nil
+	end
+end
+
+function ns.GetVariation(record, variationID)
+	if not record then
+		return nil
+	end
+	for index, variation in ipairs(record.variations) do
+		if variation.id == variationID then
+			return variation, index
+		end
+	end
+	return nil
+end
+
+-- Talent string for an entry of a record: "base" or a variation id.
+function ns.GetEntryString(record, entryKey)
+	if not record then
+		return nil
+	end
+	if entryKey == "base" then
+		return record.base
+	end
+	local variation = ns.GetVariation(record, entryKey)
+	return variation and variation.importString
+end
+
+function ns.SetEntryString(record, entryKey, importString)
+	if entryKey == "base" then
+		record.base = importString
+	else
+		local variation = ns.GetVariation(record, entryKey)
+		if variation then
+			variation.importString = importString
+		end
+	end
+end
+
+function ns.GetEntryName(record, entryKey, parentName)
+	if entryKey == "base" then
+		return parentName or record.name
+	end
+	local variation = ns.GetVariation(record, entryKey)
+	return variation and variation.name
+end
+
+function ns.AddVariation(record, name, importString)
+	local id = record.nextID or 1
+	record.nextID = id + 1
+	local variation = { id = id, name = name, importString = importString }
+	table.insert(record.variations, variation)
+	return variation
+end
+
+function ns.RemoveVariation(record, variationID)
+	local _, index = ns.GetVariation(record, variationID)
+	if index then
+		table.remove(record.variations, index)
+	end
 end
 
 -- Blizzard-side loadouts for a spec, in the same order the dropdown uses.
@@ -51,6 +167,10 @@ function ns.GetActiveConfigID(specID)
 		return nil
 	end
 	return C_ClassTalents.GetLastSelectedSavedConfigID(specID)
+end
+
+function ns.Print(message)
+	print("|cffffd100Furied Loadout Manager:|r " .. message)
 end
 
 local loader = CreateFrame("Frame")

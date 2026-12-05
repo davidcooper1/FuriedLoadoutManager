@@ -30,6 +30,15 @@
 			</Layer>
 		</Layers>
 		<Frames>
+			<!-- Expand/collapse a loadout's variations. -->
+			<Button parentKey="ExpandButton" hidden="true" propagateMouseInput="Motion">
+				<Size x="12" y="12"/>
+				<Anchors>
+					<Anchor point="LEFT" x="5" y="0"/>
+				</Anchors>
+				<NormalTexture file="Interface\Buttons\UI-PlusButton-Up"/>
+				<HighlightTexture file="Interface\Buttons\UI-PlusButton-Hilight" alphaMode="ADD"/>
+			</Button>
 			<!-- Shown while the row is hovered. Right to left: gear, then plus. -->
 			<Button parentKey="GearButton" hidden="true" propagateMouseInput="Motion">
 				<Size x="16" y="16"/>

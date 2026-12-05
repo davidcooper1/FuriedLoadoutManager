@@ -17,6 +17,9 @@ local VERIFY_DELAYS = { 0.5, 1.5, 3 }
 -- WoW rejects talent loads that come too close together ("You can't do that right now"),
 -- so loads from the panel are spaced out, latest click wins, and retried on failure.
 local MIN_LOAD_INTERVAL = 0.5
+-- After a talent change, the loadout's saved talents can lag a moment behind. Don't
+-- compare records against them until this long after any commit starts or ends.
+local RECONCILE_SETTLE_SECONDS = 2
 local LOAD_RETRIES = 2
 -- Swapping loadouts makes Blizzard rebuild the whole tree (often twice, a frame or two
 -- apart), which flickers. Hide the tree's buttons/edges while that happens, then fade in.
@@ -104,15 +107,19 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 	-- commit started from as applied. When the commit saves into a loadout opened here, we
 	-- record that loadout as applied ourselves once the commit finishes (see FinishPendingApply).
 	hooksecurefunc(talentsFrame, "CommitConfig", function()
-		local selectedConfigID = self:GetSelectedConfigID()
+		local selectedConfigID = self.talentsFrame.LoadSystem:GetSelectionID()
 		if self.editingConfigID and selectedConfigID == self.editingConfigID then
-			self:SetPendingApply(selectedConfigID)
+			self:OnOpenedLoadoutCommitting(selectedConfigID)
 		end
 	end)
 	hooksecurefunc(talentsFrame, "SetCommitStarted", function(_, configID, reason)
 		-- Rows are disabled while talents are changing; update them when that starts/ends.
 		self:QueueRefresh()
+		self.reconcileBlockedUntil = GetTime() + RECONCILE_SETTLE_SECONDS
+		C_Timer.After(RECONCILE_SETTLE_SECONDS + 0.1, function() self:QueueRefresh() end)
 		if configID ~= nil then
+			-- Talent changes made through the UI from here on are expected; see ReconcileRecord.
+			self.sawCommitThisSession = true
 			return
 		end
 		if reason == TalentFrameBaseMixin.CommitUpdateReasons.CommitSucceeded then
@@ -120,7 +127,7 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 				self:FinishPendingApply()
 			end
 		elseif reason == TalentFrameBaseMixin.CommitUpdateReasons.CommitFailed then
-			self.pendingApplyConfigID = nil
+			self:OnCommitFailed()
 		end
 	end)
 	hooksecurefunc(playerSpellsFrame, "UpdateSize", function() self:UpdateLayout() end)
@@ -295,24 +302,84 @@ function BuildListMixin:IsInspecting()
 	return self.talentsFrame:IsInspecting()
 end
 
--- The loadout the tree is showing (the dropdown's selection).
--- The loadout the tree is showing, or about to show if a load is waiting its turn.
+-- A "target" is what a row loads: a Blizzard loadout (configID) plus, for loadouts with
+-- variations, which build to put in it: "base" or a variation id (entryKey). Plain
+-- loadouts without variations use entryKey nil.
+local function TargetKey(configID, entryKey)
+	if not configID then
+		return nil
+	end
+	return configID .. ":" .. tostring(entryKey or "")
+end
+
+-- Row entry key for a loadout: "base" if it has variations, else nil.
+local function NormalizeEntryKey(configID, entryKey)
+	if entryKey == nil and ns.GetLoadoutRecord(configID) then
+		return "base"
+	end
+	return entryKey
+end
+
+-- The Blizzard loadout the tree is showing, or about to show if a load is waiting its turn.
 function BuildListMixin:GetSelectedConfigID()
-	if self.queuedLoadConfigID then
-		return self.queuedLoadConfigID
+	if self.queuedLoadFunc then
+		return self.queuedConfigID
 	end
 	local loadSystem = self.talentsFrame.LoadSystem
 	return loadSystem and loadSystem:GetSelectionID()
 end
 
+-- The target the tree is showing (configID, entryKey).
+function BuildListMixin:GetShownTarget()
+	if self.queuedLoadFunc then
+		return self.queuedConfigID, self.queuedEntryKey
+	end
+	local selection = self.talentsFrame.LoadSystem:GetSelectionID()
+	if not selection then
+		return nil, nil
+	end
+	local record = ns.GetLoadoutRecord(selection)
+	if self.editingConfigID == selection and self.editingEntry then
+		return selection, self.editingEntry
+	end
+	-- Plain load of the Blizzard loadout: it holds whichever build is active in it.
+	return selection, record and record.active or nil
+end
+
+-- The target that's applied (configID, entryKey).
+function BuildListMixin:GetAppliedTarget()
+	local configID = ns.GetActiveConfigID(self:GetSpecID())
+	if not configID then
+		return nil, nil
+	end
+	local record = ns.GetLoadoutRecord(configID)
+	return configID, record and record.active or nil
+end
+
+function BuildListMixin:IsAppliedLoadout(configID)
+	return configID ~= nil and configID == ns.GetActiveConfigID(self:GetSpecID())
+end
+
+function BuildListMixin:IsAppliedTarget(configID, entryKey)
+	local appliedConfigID, appliedEntry = self:GetAppliedTarget()
+	return configID == appliedConfigID and NormalizeEntryKey(configID, entryKey) == appliedEntry
+end
+
 -- Run a talent load now, or once MIN_LOAD_INTERVAL has passed since the last one.
 -- Only the most recent request is kept, so clicking through builds quickly loads just
 -- the last one.
-function BuildListMixin:QueueLoad(configID, loadFunc)
-	self.queuedLoadConfigID = configID
+function BuildListMixin:QueueLoad(configID, entryKey, loadFunc)
+	self.queuedConfigID = configID
+	self.queuedEntryKey = entryKey
 	self.queuedLoadFunc = loadFunc
 	self:QueueRefresh()
 	self:ScheduleQueuedLoad()
+end
+
+function BuildListMixin:CancelQueuedLoad()
+	self.queuedConfigID = nil
+	self.queuedEntryKey = nil
+	self.queuedLoadFunc = nil
 end
 
 function BuildListMixin:ScheduleQueuedLoad()
@@ -343,18 +410,17 @@ function BuildListMixin:RunQueuedLoad()
 		self:ScheduleQueuedLoad()
 		return
 	end
-	self.queuedLoadConfigID = nil
-	self.queuedLoadFunc = nil
+	self:CancelQueuedLoad()
 	self.lastLoadTime = GetTime()
 	loadFunc()
 end
 
-function BuildListMixin:IsLoadQueued(configID)
-	return self.queuedLoadFunc ~= nil and self.queuedLoadConfigID == configID
+function BuildListMixin:IsTargetQueued(configID, entryKey)
+	return self.queuedLoadFunc ~= nil and TargetKey(self.queuedConfigID, self.queuedEntryKey) == TargetKey(configID, entryKey)
 end
 
 -- Blizzard's "You will lose any pending changes" prompt, skipped when the only pending
--- changes are a loadout opened from this panel with no edits made to it.
+-- changes are a build opened from this panel with no edits made to it.
 function BuildListMixin:ConfirmDiscardChanges(callback, cancelCallback)
 	if self.editingConfigID and not self.editsMade then
 		callback()
@@ -363,46 +429,53 @@ function BuildListMixin:ConfirmDiscardChanges(callback, cancelCallback)
 	end
 end
 
-function BuildListMixin:IsAppliedLoadout(configID)
-	return configID ~= nil and configID == ns.GetActiveConfigID(self:GetSpecID())
+function BuildListMixin:IsOpenForEditing(configID, entryKey)
+	return self.editingConfigID == configID
+		and self.editingEntry == entryKey
+		and self.talentsFrame.LoadSystem:GetSelectionID() == configID
 end
 
--- Single click. Opens the loadout in the normal, editable tree without applying it.
--- WoW can only save talents into a loadout by committing it, so this stages the loadout
--- on the live tree (LoadConfig with autoApply=false) and selects it in the dropdown.
--- Apply Changes then commits with it selected, saving the edits into it and switching
--- to it. Until then the applied build is unchanged.
-function BuildListMixin:EditLoadout(configID)
+-- Single click. Opens a build in the normal, editable tree without applying it.
+-- WoW can only save talents into a loadout by committing it, so this stages the build
+-- on the live tree and selects its Blizzard loadout in the dropdown. Apply Changes then
+-- commits with that loadout selected, saving the talents into it and switching to it.
+-- Until then the applied build is unchanged.
+--   Plain loadout: staged with LoadConfig (autoApply=false), like the dropdown.
+--   Base build / variation: staged from its talent string (reset tree, buy each node).
+function BuildListMixin:EditTarget(configID, entryKey)
 	self:NextActionToken()
-	self.applyAfterLoadConfigID = nil -- a new click supersedes any earlier double-click
+	self.applyAfterLoadKey = nil -- a new click supersedes any earlier double-click
 	local talentsFrame = self.talentsFrame
 	if not configID then
 		return
 	end
-
-	local selectedConfigID = self:GetSelectedConfigID()
+	entryKey = NormalizeEntryKey(configID, entryKey)
+	local key = TargetKey(configID, entryKey)
+	local shownKey = TargetKey(self:GetShownTarget())
 	local loadSystemSelection = talentsFrame.LoadSystem:GetSelectionID()
 
-	-- The applied loadout: show it as-is. If another loadout was open (or about to be),
-	-- drop its staged edits.
-	if self:IsAppliedLoadout(configID) then
-		if selectedConfigID ~= configID or loadSystemSelection ~= configID then
+	-- The applied build: show it as-is. If something else was open (or about to be),
+	-- drop its staged changes; the committed talents are this build.
+	if self:IsAppliedTarget(configID, entryKey) then
+		if shownKey ~= key or loadSystemSelection ~= configID or self.editingConfigID then
 			self:ConfirmDiscardChanges(function()
 				if loadSystemSelection == configID and not talentsFrame:HasAnyConfigChanges() then
-					-- Only a queued load to cancel; the tree already shows this loadout.
-					self.queuedLoadConfigID = nil
-					self.queuedLoadFunc = nil
+					-- Only a queued load to cancel; the tree already shows this build.
+					self:CancelQueuedLoad()
+					self.editingConfigID = nil
+					self.editingEntry = nil
 					self:QueueRefresh()
 					return
 				end
-				self:QueueLoad(configID, function()
+				self:QueueLoad(configID, entryKey, function()
 					self.editingConfigID = nil
+					self.editingEntry = nil
 					self.editsMade = false
 					self:HideTreeUntilSettled()
 					talentsFrame:RollbackConfig()
-					-- Opening the other loadout set Blizzard's "ready to apply" flag, which keeps
-					-- Apply Changes lit even with nothing staged. Rolling back doesn't clear it;
-					-- a load that needs no changes would (LoadConfigInternal), so match that.
+					-- Opening another build may have set Blizzard's "ready to apply" flag, which
+					-- keeps Apply Changes lit even with nothing staged. Rolling back doesn't clear
+					-- it; a load that needs no changes would (LoadConfigInternal), so match that.
 					talentsFrame.isConfigReadyToApply = false
 					talentsFrame.LoadSystem:SetSelectionID(configID)
 					talentsFrame:UpdateConfigButtonsState()
@@ -415,21 +488,44 @@ function BuildListMixin:EditLoadout(configID)
 	end
 
 	-- Already open (or about to be): keep the edits made so far.
-	if selectedConfigID == configID and (self.editingConfigID == configID or self:IsLoadQueued(configID)) then
+	if self:IsOpenForEditing(configID, entryKey) or self:IsTargetQueued(configID, entryKey) then
+		return
+	end
+
+	local record = ns.GetLoadoutRecord(configID)
+	local importString = entryKey and ns.GetEntryString(record, entryKey)
+	if entryKey and not importString then
 		return
 	end
 
 	local function Stage(attempt)
 		local previousSelection = talentsFrame.LoadSystem:GetSelectionID()
 		self.editingConfigID = configID
+		self.editingEntry = entryKey
 		self.editsMade = false
 		self:HideTreeUntilSettled()
 		talentsFrame.LoadSystem:SetSelectionID(configID)
-		local autoApply = false
-		local skipAnimation = true
-		local loadSuccess, changeError = talentsFrame:LoadConfigInternal(configID, autoApply, skipAnimation)
+
+		local loadSuccess, changeError, canRetry
+		if importString then
+			if talentsFrame:HasAnyConfigChanges() then
+				talentsFrame:RollbackConfig()
+			end
+			loadSuccess, changeError = ns.StageLoadoutString(talentsFrame, importString)
+			talentsFrame.isConfigReadyToApply = false
+			talentsFrame:UpdateTreeCurrencyInfo()
+			talentsFrame:UpdateConfigButtonsState()
+			canRetry = false -- a string that can't be staged won't succeed on retry
+		else
+			local autoApply = false
+			local skipAnimation = true
+			loadSuccess, changeError = talentsFrame:LoadConfigInternal(configID, autoApply, skipAnimation)
+			canRetry = true
+		end
+
 		if not loadSuccess then
 			self.editingConfigID = nil
+			self.editingEntry = nil
 			talentsFrame:RollbackConfig()
 			if previousSelection then
 				talentsFrame.LoadSystem:SetSelectionID(previousSelection)
@@ -439,16 +535,16 @@ function BuildListMixin:EditLoadout(configID)
 			talentsFrame:UpdateConfigButtonsState()
 			-- Most likely too soon after another load: try again shortly, unless a newer
 			-- click has replaced this one.
-			if attempt < LOAD_RETRIES and not self.queuedLoadFunc then
-				self:QueueLoad(configID, function() Stage(attempt + 1) end)
+			if canRetry and attempt < LOAD_RETRIES and not self.queuedLoadFunc then
+				self:QueueLoad(configID, entryKey, function() Stage(attempt + 1) end)
 				return
 			end
 			if changeError and changeError ~= "" then
 				UIErrorsFrame:AddExternalErrorMessage(changeError)
 			end
-		elseif self.applyAfterLoadConfigID == configID then
+		elseif self.applyAfterLoadKey == key then
 			-- A double-click landed while this load was waiting its turn.
-			self.applyAfterLoadConfigID = nil
+			self.applyAfterLoadKey = nil
 			self:CommitOpenedLoadout(configID, 0)
 		end
 		self:QueueRefresh()
@@ -460,7 +556,7 @@ function BuildListMixin:EditLoadout(configID)
 
 	-- No "leave Default Loadout" prompt: nothing is applied until Apply Changes.
 	self:ConfirmDiscardChanges(function()
-		self:QueueLoad(configID, function() Stage(0) end)
+		self:QueueLoad(configID, entryKey, function() Stage(0) end)
 	end, Cancel)
 end
 
@@ -475,6 +571,31 @@ end
 function BuildListMixin:NextActionToken()
 	self.actionToken = (self.actionToken or 0) + 1
 	return self.actionToken
+end
+
+-- Called when a commit with a loadout opened here starts (CommitConfig hook): remember
+-- the loadout, and if a base build / variation was opened, record it as what the loadout
+-- now holds (restored if the commit fails).
+function BuildListMixin:OnOpenedLoadoutCommitting(configID)
+	self:SetPendingApply(configID)
+	local record = ns.GetLoadoutRecord(configID)
+	if record and self.editingEntry then
+		self.pendingActiveRestore = { configID = configID, previous = record.active }
+		record.active = self.editingEntry
+	end
+end
+
+function BuildListMixin:OnCommitFailed()
+	self.pendingApplyConfigID = nil
+	local restore = self.pendingActiveRestore
+	self.pendingActiveRestore = nil
+	if restore then
+		local record = ns.GetLoadoutRecord(restore.configID)
+		if record then
+			record.active = restore.previous
+		end
+	end
+	self:QueueRefresh()
 end
 
 -- Remember which loadout a commit is saving into, then watch until the talent-change
@@ -532,11 +653,13 @@ function BuildListMixin:FinishPendingApply()
 	local isFresh = self.pendingApplyTime and (GetTime() - self.pendingApplyTime) <= PENDING_APPLY_SECONDS
 	self.pendingApplyConfigID = nil
 	self.pendingApplyTime = nil
+	self.pendingActiveRestore = nil
 	if self.pendingApplyTicker then
 		self.pendingApplyTicker:Cancel()
 		self.pendingApplyTicker = nil
 	end
 	self.editingConfigID = nil
+	self.editingEntry = nil
 	self.editsMade = false
 	if not configID or not isFresh then
 		self:QueueRefresh()
@@ -559,37 +682,44 @@ function BuildListMixin:FinishPendingApply()
 	end
 end
 
--- Double click. Saves and switches to the loadout.
-function BuildListMixin:ApplyLoadout(configID)
+-- Double click. Saves the build into its Blizzard loadout and switches to it.
+function BuildListMixin:ApplyTarget(configID, entryKey)
 	self:NextActionToken()
 	local talentsFrame = self.talentsFrame
 	if not configID or talentsFrame:IsCommitInProgress() then
 		return
 	end
+	entryKey = NormalizeEntryKey(configID, entryKey)
+	local key = TargetKey(configID, entryKey)
 
 	-- The first click's load is still waiting its turn: apply once it has run.
-	if self:IsLoadQueued(configID) then
-		self.applyAfterLoadConfigID = configID
+	if self:IsTargetQueued(configID, entryKey) then
+		self.applyAfterLoadKey = key
 		return
 	end
-
-	local isOpenHere = self:GetSelectedConfigID() == configID and self.editingConfigID == configID
 
 	-- Opened here (e.g. by the first click of this double-click): commit it, same as
 	-- Apply Changes, and let FinishPendingApply mark it applied and selected. Loading it
 	-- again instead would be a second load right after the first, which WoW rejects
 	-- ("You can't do that right now"), and on top of the staged copy it sees "no changes".
-	if isOpenHere then
+	if self:IsOpenForEditing(configID, entryKey) then
 		self:CommitOpenedLoadout(configID, 0)
 		return
 	end
 
 	-- Already applied: reloading it would only throw away unsaved edits.
-	if self:IsAppliedLoadout(configID) then
+	if self:IsAppliedTarget(configID, entryKey) then
 		return
 	end
 
-	-- Fallback: the dropdown's own load-and-apply flow.
+	-- Base build / variation: open it, then commit once it's staged.
+	if entryKey then
+		self:EditTarget(configID, entryKey)
+		self.applyAfterLoadKey = key
+		return
+	end
+
+	-- Plain loadout: the dropdown's own load-and-apply flow.
 	local function Cancel()
 		if talentsFrame.lastSelectedConfigID then
 			talentsFrame.LoadSystem:SetSelectionID(talentsFrame.lastSelectedConfigID)
@@ -603,6 +733,7 @@ function BuildListMixin:ApplyLoadout(configID)
 		talentsFrame.LoadSystem:SetSelectionID(configID)
 		-- Also finish it ourselves after the commit, in case Blizzard's bookkeeping doesn't.
 		self.editingConfigID = configID
+		self.editingEntry = nil
 		self:SetPendingApply(configID)
 		local autoApply = true
 		local loadSuccess, changeError = talentsFrame:LoadConfigInternal(configID, autoApply)
@@ -623,7 +754,7 @@ function BuildListMixin:ApplyLoadout(configID)
 	end
 
 	self:ConfirmDiscardChanges(function()
-		self:QueueLoad(configID, Finish)
+		self:QueueLoad(configID, nil, Finish)
 	end, Cancel)
 end
 
@@ -651,9 +782,21 @@ function BuildListMixin:CommitOpenedLoadout(configID, attempt)
 	end
 
 	if talentsFrame:HasAnyConfigChanges() then
-		-- The CommitConfig hook records the pending apply.
+		-- The CommitConfig hook records the pending apply (and the build it holds).
 		self.lastLoadTime = GetTime()
 		talentsFrame:ApplyConfig()
+	elseif self.editingEntry then
+		-- Base build / variation whose talents already match what's applied: nothing to
+		-- commit, so save the live talents into the loadout (what Apply Changes does with no
+		-- changes) and record the build as the one it holds.
+		local record = ns.GetLoadoutRecord(configID)
+		if record then
+			record.active = self.editingEntry
+		end
+		self.lastLoadTime = GetTime()
+		talentsFrame:ApplyConfig()
+		self:SetPendingApply(configID)
+		self:FinishPendingApply()
 	elseif self:IsAppliedLoadout(configID) then
 		-- Opening it needed no changes, so Blizzard already applied it.
 		self.editingConfigID = nil
@@ -669,32 +812,130 @@ function BuildListMixin:CommitOpenedLoadout(configID, attempt)
 	end
 end
 
+-- Keep a loadout's record in step with what the Blizzard loadout actually holds. Its
+-- saved talents can change outside the panel: Apply Changes after editing, Blizzard's
+-- dropdown, or anything done while this addon was disabled.
+--   Matches the build recorded as active: nothing to do.
+--   Matches another of its builds: that one is now active.
+--   Matches none: the active build was edited; save the new talents into it.
+function BuildListMixin:ReconcileRecord(configID, record, loadoutName)
+	local io = self.talentsFrame
+	local current = ns.GetSavedLoadoutString(configID)
+	local currentFingerprint = current and ns.FingerprintLoadoutString(io, current)
+	if not currentFingerprint then
+		return
+	end
+
+	if record.active ~= "base" and not ns.GetVariation(record, record.active) then
+		record.active = "base"
+	end
+	if ns.FingerprintLoadoutString(io, ns.GetEntryString(record, record.active)) == currentFingerprint then
+		return
+	end
+
+	if ns.FingerprintLoadoutString(io, record.base) == currentFingerprint then
+		record.active = "base"
+		return
+	end
+	for _, variation in ipairs(record.variations) do
+		if ns.FingerprintLoadoutString(io, variation.importString) == currentFingerprint then
+			record.active = variation.id
+			return
+		end
+	end
+
+	local entryName = ns.GetEntryName(record, record.active, loadoutName) or loadoutName
+	ns.SetEntryString(record, record.active, current)
+	-- Changes made through the talent UI this session are expected; flag the ones found
+	-- before any (i.e. made while the addon wasn't running).
+	if not self.sawCommitThisSession then
+		ns.Print(string.format("'%s' was changed while the addon wasn't tracking it. Saved its current talents to '%s'.",
+			loadoutName, entryName))
+	end
+end
+
+function BuildListMixin:ReconcileRecords(specID, loadouts)
+	local char = ns.GetCharacterDB()
+	if not char or self.talentsFrame:IsCommitInProgress() or self.pendingApplyConfigID then
+		return
+	end
+	if self.reconcileBlockedUntil and GetTime() < self.reconcileBlockedUntil then
+		return
+	end
+
+	local names = {}
+	for _, loadout in ipairs(loadouts) do
+		names[loadout.configID] = loadout.name
+	end
+
+	for configID, record in pairs(char.loadouts) do
+		if record.specID == specID then
+			if not names[configID] then
+				-- The Blizzard loadout was deleted; its variations go with it. Only prune
+				-- when the loadout list has loaded.
+				if #loadouts > 0 then
+					char.loadouts[configID] = nil
+				end
+			else
+				record.name = names[configID]
+				self:ReconcileRecord(configID, record, names[configID])
+			end
+		end
+	end
+end
+
 function BuildListMixin:Refresh()
 	local specID = self:GetSpecID()
-	local activeConfigID = ns.GetActiveConfigID(specID)
-	local selectedConfigID = self:GetSelectedConfigID()
-	local dataProvider = CreateDataProvider()
-
 	local loadouts = ns.GetBlizzardLoadouts(specID)
-	local stored = ns.GetStoredBuilds(specID)
 
-	-- Rebuilding the data provider recycles row frames, which breaks double-clicks and
-	-- hover. If only highlight state changed, update the existing rows in place.
+	self:ReconcileRecords(specID, loadouts)
+
+	local appliedKey = TargetKey(self:GetAppliedTarget())
+	local shownKey = TargetKey(self:GetShownTarget())
+	local function UpdateState(elementData)
+		local key = TargetKey(elementData.configID, elementData.entryKey)
+		elementData.isActive = key == appliedKey
+		elementData.isSelected = key == shownKey
+	end
+
+	-- Build the row list.
+	local rows = {}
 	local signature = { tostring(specID) }
 	for _, loadout in ipairs(loadouts) do
-		table.insert(signature, "b" .. loadout.configID .. ":" .. loadout.name)
-	end
-	for _, build in ipairs(stored) do
-		table.insert(signature, "s:" .. tostring(build.name))
+		local record = ns.GetLoadoutRecord(loadout.configID)
+		local hasChildren = record ~= nil and #record.variations > 0
+		local expanded = hasChildren and not record.collapsed
+		table.insert(rows, {
+			kind = "blizzard",
+			text = loadout.name,
+			configID = loadout.configID,
+			entryKey = record and "base" or nil,
+			hasChildren = hasChildren,
+			expanded = expanded,
+		})
+		table.insert(signature, "b" .. loadout.configID .. ":" .. loadout.name .. ":" .. tostring(hasChildren) .. ":" .. tostring(expanded))
+		if expanded then
+			for _, variation in ipairs(record.variations) do
+				table.insert(rows, {
+					kind = "variant",
+					text = variation.name,
+					configID = loadout.configID,
+					entryKey = variation.id,
+					parentName = loadout.name,
+				})
+				table.insert(signature, "v" .. variation.id .. ":" .. variation.name)
+			end
+		end
 	end
 	signature = table.concat(signature, "\31")
 
+	-- Rebuilding the data provider recycles row frames, which breaks double-clicks and
+	-- hover. If only highlight state changed, update the existing rows in place.
 	local current = self.ScrollBox:GetDataProvider()
 	if current and signature == self.listSignature then
 		for _, elementData in current:Enumerate() do
-			if elementData.kind == "blizzard" then
-				elementData.isActive = elementData.configID == activeConfigID
-				elementData.isSelected = elementData.configID == selectedConfigID
+			if not elementData.isHeader then
+				UpdateState(elementData)
 			end
 		end
 		self.ScrollBox:ForEachFrame(function(row, elementData)
@@ -704,28 +945,12 @@ function BuildListMixin:Refresh()
 	end
 	self.listSignature = signature
 
-	if #loadouts > 0 then
+	local dataProvider = CreateDataProvider()
+	if #rows > 0 then
 		dataProvider:Insert({ isHeader = true, text = "Loadouts" })
-		for _, loadout in ipairs(loadouts) do
-			dataProvider:Insert({
-				kind = "blizzard",
-				text = loadout.name,
-				configID = loadout.configID,
-				isActive = loadout.configID == activeConfigID,
-				isSelected = loadout.configID == selectedConfigID,
-			})
-		end
-	end
-
-	if #stored > 0 then
-		dataProvider:Insert({ isHeader = true, text = "Stored Builds" })
-		for index, build in ipairs(stored) do
-			dataProvider:Insert({
-				kind = "stored",
-				text = build.name,
-				index = index,
-				importString = build.importString,
-			})
+		for _, elementData in ipairs(rows) do
+			UpdateState(elementData)
+			dataProvider:Insert(elementData)
 		end
 	end
 
@@ -733,11 +958,179 @@ function BuildListMixin:Refresh()
 	self.EmptyText:SetShown(dataProvider:IsEmpty())
 end
 
--- Hover buttons: "+" (action TBD) and a gear that opens Blizzard's loadout settings.
+--------------------------------------------------------------------------------
+-- Variations: create, rename, delete
+--------------------------------------------------------------------------------
+
+local function GetPopupEditBox(popup)
+	return popup.editBox or (popup.GetEditBox and popup:GetEditBox())
+end
+
+local function NamePopup_OnShow(popup, data)
+	local editBox = GetPopupEditBox(popup)
+	editBox:SetText(data.defaultName or "")
+	editBox:HighlightText()
+	editBox:SetFocus()
+end
+
+local function NamePopup_OnAccept(popup, data)
+	local name = strtrim(GetPopupEditBox(popup):GetText() or "")
+	if name ~= "" then
+		data.callback(name)
+	end
+end
+
+local function NamePopup_OnEnterPressed(editBox, data)
+	local popup = editBox:GetParent()
+	NamePopup_OnAccept(popup, data)
+	popup:Hide()
+end
+
+StaticPopupDialogs["FURIED_LOADOUT_NEW_VARIATION"] = {
+	text = "Name the new variation of %s.\nIt will share that loadout's action bars.",
+	button1 = CREATE or ACCEPT,
+	button2 = CANCEL,
+	hasEditBox = true,
+	maxLetters = 64,
+	OnShow = NamePopup_OnShow,
+	OnAccept = NamePopup_OnAccept,
+	EditBoxOnEnterPressed = NamePopup_OnEnterPressed,
+	EditBoxOnEscapePressed = function(editBox) editBox:GetParent():Hide() end,
+	timeout = 0,
+	whileDead = true,
+	hideOnEscape = true,
+}
+
+StaticPopupDialogs["FURIED_LOADOUT_RENAME_VARIATION"] = {
+	text = "Rename variation %s:",
+	button1 = ACCEPT,
+	button2 = CANCEL,
+	hasEditBox = true,
+	maxLetters = 64,
+	OnShow = NamePopup_OnShow,
+	OnAccept = NamePopup_OnAccept,
+	EditBoxOnEnterPressed = NamePopup_OnEnterPressed,
+	EditBoxOnEscapePressed = function(editBox) editBox:GetParent():Hide() end,
+	timeout = 0,
+	whileDead = true,
+	hideOnEscape = true,
+}
+
+StaticPopupDialogs["FURIED_LOADOUT_DELETE_VARIATION"] = {
+	text = "Delete variation %s?",
+	button1 = DELETE or YES,
+	button2 = CANCEL,
+	OnAccept = function(_, data) data.callback() end,
+	timeout = 0,
+	whileDead = true,
+	hideOnEscape = true,
+	showAlert = true,
+}
+
+-- "+" on a loadout copies its base build; "+" on a variation copies that variation.
+function BuildListMixin:CreateVariation(data)
+	local configID = data.configID
+	local record = ns.GetLoadoutRecord(configID)
+	local parentName = data.kind == "variant" and data.parentName or data.text
+
+	local sourceString
+	if data.kind == "variant" then
+		sourceString = ns.GetEntryString(record, data.entryKey)
+	elseif record then
+		sourceString = record.base
+	else
+		sourceString = ns.GetSavedLoadoutString(configID)
+	end
+	if not sourceString then
+		UIErrorsFrame:AddExternalErrorMessage("Furied Loadout Manager: couldn't read that loadout's talents.")
+		return
+	end
+
+	local count = record and #record.variations or 0
+	local defaultName = string.format("%s %d", parentName, count + 1)
+	StaticPopup_Show("FURIED_LOADOUT_NEW_VARIATION", parentName, nil, {
+		defaultName = defaultName,
+		callback = function(name)
+			local target = ns.GetLoadoutRecord(configID)
+			if not target then
+				-- First variation: the loadout's current talents become its hidden base build.
+				local baseString = ns.GetSavedLoadoutString(configID)
+				if not baseString then
+					return
+				end
+				target = ns.CreateLoadoutRecord(configID, self:GetSpecID(), parentName, baseString)
+				if data.kind ~= "variant" then
+					sourceString = baseString
+				end
+			end
+			target.collapsed = false
+			ns.AddVariation(target, name, sourceString)
+			self:QueueRefresh()
+		end,
+	})
+end
+
+function BuildListMixin:RenameVariation(data)
+	local record = ns.GetLoadoutRecord(data.configID)
+	local variation = ns.GetVariation(record, data.entryKey)
+	if not variation then
+		return
+	end
+	StaticPopup_Show("FURIED_LOADOUT_RENAME_VARIATION", variation.name, nil, {
+		defaultName = variation.name,
+		callback = function(name)
+			variation.name = name
+			self:QueueRefresh()
+		end,
+	})
+end
+
+function BuildListMixin:DeleteVariation(data)
+	local configID = data.configID
+	local record = ns.GetLoadoutRecord(configID)
+	local variation = ns.GetVariation(record, data.entryKey)
+	if not variation then
+		return
+	end
+	-- The Blizzard loadout holds this variation's talents, so deleting it would leave the
+	-- loadout holding a build the addon can't name. Switch it to another build first.
+	if record.active == variation.id or self:IsOpenForEditing(configID, variation.id)
+		or self:IsTargetQueued(configID, variation.id) then
+		UIErrorsFrame:AddExternalErrorMessage(string.format(
+			"'%s' is in use. Switch '%s' to another build before deleting it.", variation.name, data.parentName))
+		return
+	end
+	StaticPopup_Show("FURIED_LOADOUT_DELETE_VARIATION", variation.name, nil, {
+		callback = function()
+			ns.RemoveVariation(record, variation.id)
+			if #record.variations == 0 and record.active == "base" then
+				ns.DeleteLoadoutRecord(configID)
+			end
+			self:QueueRefresh()
+		end,
+	})
+end
+
+function BuildListMixin:ToggleExpanded(data)
+	local record = ns.GetLoadoutRecord(data.configID)
+	if record then
+		record.collapsed = not record.collapsed
+		self:QueueRefresh()
+	end
+end
+
+--------------------------------------------------------------------------------
+-- Rows
+--------------------------------------------------------------------------------
+
+local PARENT_TEXT_INDENT = 20   -- room for the expand/collapse toggle
+local VARIANT_TEXT_INDENT = 34
+
+-- Hover buttons: "+" (new variation) and a gear (settings).
 local function SetRowButtonsShown(row, shown)
 	local data = row.elementData
 	shown = shown and data and not data.isHeader and not (row.owner and row.owner:IsChangingTalents())
-	row.GearButton:SetShown(shown and data.kind == "blizzard")
+	row.GearButton:SetShown(shown)
 	row.PlusButton:SetShown(shown)
 
 	-- Keep the name clear of the buttons while they're visible.
@@ -751,23 +1144,26 @@ local function Row_ShowTooltip(row)
 	end
 	GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
 	GameTooltip_SetTitle(GameTooltip, data.text ~= "" and data.text or UNKNOWN)
-	if data.kind == "blizzard" then
-		GameTooltip_AddNormalLine(GameTooltip, "Blizzard loadout")
-		if data.isActive then
-			GameTooltip_AddHighlightLine(GameTooltip, "Currently applied")
-		elseif data.isSelected then
-			GameTooltip_AddHighlightLine(GameTooltip, "Open for editing (not applied)")
-		end
-		GameTooltip_AddBlankLineToTooltip(GameTooltip)
-		if row.owner:IsChangingTalents() then
-			GameTooltip_AddErrorLine(GameTooltip, "Unavailable while talents are being changed.")
-		elseif data.isActive then
-			GameTooltip_AddInstructionLine(GameTooltip, "Click to edit.")
-		else
-			GameTooltip_AddInstructionLine(GameTooltip, "Click to view and edit. Double-click to apply.")
-		end
+	if data.kind == "variant" then
+		GameTooltip_AddNormalLine(GameTooltip, string.format("Variation of %s (shares its action bars)", data.parentName))
 	else
-		GameTooltip_AddNormalLine(GameTooltip, "Stored by Furied Loadout Manager")
+		GameTooltip_AddNormalLine(GameTooltip, "Blizzard loadout")
+		if data.hasChildren then
+			GameTooltip_AddNormalLine(GameTooltip, "Selecting it loads its own (base) build.")
+		end
+	end
+	if data.isActive then
+		GameTooltip_AddHighlightLine(GameTooltip, "Currently applied")
+	elseif data.isSelected then
+		GameTooltip_AddHighlightLine(GameTooltip, "Open for editing (not applied)")
+	end
+	GameTooltip_AddBlankLineToTooltip(GameTooltip)
+	if row.owner:IsChangingTalents() then
+		GameTooltip_AddErrorLine(GameTooltip, "Unavailable while talents are being changed.")
+	elseif data.isActive then
+		GameTooltip_AddInstructionLine(GameTooltip, "Click to edit.")
+	else
+		GameTooltip_AddInstructionLine(GameTooltip, "Click to view and edit. Double-click to apply.")
 	end
 	GameTooltip:Show()
 end
@@ -797,8 +1193,13 @@ local function RowButton_OnLeave(button)
 end
 
 local function GearButton_OnEnter(button)
+	local data = button:GetParent().elementData
 	GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
-	GameTooltip_SetTitle(GameTooltip, TALENT_FRAME_DROP_DOWN_TOOLTIP_EDIT or "Loadout Settings")
+	if data and data.kind == "variant" then
+		GameTooltip_SetTitle(GameTooltip, "Variation Settings")
+	else
+		GameTooltip_SetTitle(GameTooltip, TALENT_FRAME_DROP_DOWN_TOOLTIP_EDIT or "Loadout Settings")
+	end
 	GameTooltip:Show()
 end
 
@@ -807,12 +1208,18 @@ local function GearButton_OnClick(button)
 	if row.owner:IsChangingTalents() then
 		return
 	end
-	row.owner:OpenLoadoutSettings(row.elementData)
+	row.owner:OpenSettings(row.elementData, button)
 end
 
 local function PlusButton_OnEnter(button)
+	local data = button:GetParent().elementData
 	GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
-	GameTooltip_SetTitle(GameTooltip, "Coming soon")
+	GameTooltip_SetTitle(GameTooltip, "New Variation")
+	if data and data.kind == "variant" then
+		GameTooltip_AddNormalLine(GameTooltip, "Copy this variation into a new one.")
+	else
+		GameTooltip_AddNormalLine(GameTooltip, "Copy this loadout's build into a new variation that shares its action bars.")
+	end
 	GameTooltip:Show()
 end
 
@@ -821,42 +1228,51 @@ local function PlusButton_OnClick(button)
 	if row.owner:IsChangingTalents() then
 		return
 	end
-	row.owner:OnPlusClicked(row.elementData)
+	row.owner:CreateVariation(row.elementData)
 end
 
--- Same dialog as the gear icon in Blizzard's loadout dropdown (rename, action bars, delete...).
-function BuildListMixin:OpenLoadoutSettings(data)
-	if not data or data.kind ~= "blizzard" or not data.configID then
+local function ExpandButton_OnClick(button)
+	local row = button:GetParent()
+	row.owner:ToggleExpanded(row.elementData)
+end
+
+-- Loadouts: Blizzard's settings dialog (same as the gear in its loadout dropdown).
+-- Variations: a small menu to rename or delete.
+function BuildListMixin:OpenSettings(data, anchor)
+	if not data or not data.configID then
 		return
 	end
-	if ClassTalentLoadoutEditDialog then
+	if data.kind == "variant" then
+		MenuUtil.CreateContextMenu(anchor, function(_, rootDescription)
+			rootDescription:CreateTitle(data.text)
+			rootDescription:CreateButton("Rename", function() self:RenameVariation(data) end)
+			rootDescription:CreateButton(DELETE or "Delete", function() self:DeleteVariation(data) end)
+		end)
+	elseif ClassTalentLoadoutEditDialog then
 		ClassTalentLoadoutEditDialog:ShowDialog(data.configID)
 	end
 end
 
--- Placeholder: behavior to be defined.
-function BuildListMixin:OnPlusClicked(data)
-end
-
--- Double-clicks are detected by hand (same loadout clicked twice in quick succession)
--- rather than with OnDoubleClick: opening a loadout rebuilds the tree and list, and the
+-- Double-clicks are detected by hand (same build clicked twice in quick succession)
+-- rather than with OnDoubleClick: opening a build rebuilds the tree and list, and the
 -- engine's double-click only fires if both clicks hit the exact same frame.
 function BuildListMixin:OnRowClicked(data)
-	if not data or data.kind ~= "blizzard" or self:IsChangingTalents() then
+	if not data or data.isHeader or self:IsChangingTalents() then
 		return
 	end
+	local key = TargetKey(data.configID, data.entryKey)
 	local now = GetTime()
-	local isDoubleClick = self.lastClickConfigID == data.configID
+	local isDoubleClick = self.lastClickKey == key
 		and self.lastClickTime and (now - self.lastClickTime) <= DOUBLE_CLICK_SECONDS
 
 	if isDoubleClick then
-		self.lastClickConfigID = nil
+		self.lastClickKey = nil
 		self.lastClickTime = nil
-		self:ApplyLoadout(data.configID)
+		self:ApplyTarget(data.configID, data.entryKey)
 	else
-		self.lastClickConfigID = data.configID
+		self.lastClickKey = key
 		self.lastClickTime = now
-		self:EditLoadout(data.configID)
+		self:EditTarget(data.configID, data.entryKey)
 	end
 end
 
@@ -879,6 +1295,7 @@ function BuildListMixin:InitRow(row, elementData)
 		row.PlusButton:SetScript("OnEnter", PlusButton_OnEnter)
 		row.PlusButton:SetScript("OnLeave", RowButton_OnLeave)
 		row.PlusButton:SetScript("OnClick", PlusButton_OnClick)
+		row.ExpandButton:SetScript("OnClick", ExpandButton_OnClick)
 	end
 	row.owner = self
 	-- Rows are recycled; only show buttons if the cursor is actually on this one.
@@ -886,6 +1303,7 @@ function BuildListMixin:InitRow(row, elementData)
 
 	if elementData.isHeader then
 		row:SetAlpha(1)
+		row.ExpandButton:Hide()
 		row.Text:SetFontObject("GameFontNormalSmall")
 		row.Text:SetText(elementData.text)
 		row.Text:SetTextColor(NORMAL_FONT_COLOR:GetRGB())
@@ -903,8 +1321,19 @@ function BuildListMixin:InitRow(row, elementData)
 	row:SetAlpha(busy and 0.45 or 1)
 	row:GetHighlightTexture():SetAlpha(busy and 0 or 1)
 	row.Text:SetFontObject("GameFontHighlightSmall")
-	row.Text:SetPoint("LEFT", 10, 0)
 	row.Text:SetText(elementData.text ~= "" and elementData.text or UNKNOWN)
+
+	if elementData.kind == "variant" then
+		row.ExpandButton:Hide()
+		row.Text:SetPoint("LEFT", VARIANT_TEXT_INDENT, 0)
+	else
+		row.ExpandButton:SetShown(elementData.hasChildren)
+		if elementData.hasChildren then
+			local texture = elementData.expanded and "Interface\\Buttons\\UI-MinusButton-Up" or "Interface\\Buttons\\UI-PlusButton-Up"
+			row.ExpandButton:SetNormalTexture(texture)
+		end
+		row.Text:SetPoint("LEFT", PARENT_TEXT_INDENT, 0)
+	end
 
 	-- Gold bar + gold text: applied. Tinted background: what the tree is showing.
 	local active = elementData.isActive
@@ -912,6 +1341,8 @@ function BuildListMixin:InitRow(row, elementData)
 	row.Selected:SetShown(elementData.isSelected)
 	if active then
 		row.Text:SetTextColor(NORMAL_FONT_COLOR:GetRGB())
+	elseif elementData.kind == "variant" then
+		row.Text:SetTextColor(0.85, 0.85, 0.85)
 	else
 		row.Text:SetTextColor(HIGHLIGHT_FONT_COLOR:GetRGB())
 	end

@@ -2,14 +2,21 @@
 
 A retail World of Warcraft addon for storing more talent builds than the default client allows.
 
-## Current state (v0.5.8)
+## Current state (v0.6.0)
 
 - Adds a scrollable **Talent Builds** panel on the left of the Talents tab. While that tab is showing, the window is widened by the panel's width and the tree is shifted right, so the panel never covers talent nodes. Other tabs and inspect use Blizzard's normal layout.
-- Lists the current spec's Blizzard loadouts. The applied loadout has a gold bar; the loadout the tree is currently showing has a tinted background.
-- **Click** a loadout to open it in the normal, editable tree without applying it (staged as pending changes, no prompt). **Apply Changes** saves your edits into that loadout and switches to it. (WoW can only save a loadout by applying it.) Click the loadout you're using to go back to it and drop staged edits. Switching between loadouts only asks to confirm if you actually edited the open one.
-- **Double-click** a loadout to save and switch to it.
-- Hovering a loadout shows a **gear** button (opens Blizzard's loadout settings: rename, action bar options, delete) and a **+** button (placeholder, behavior TBD).
-- Lists builds stored by the addon (`FuriedLoadoutManagerDB.builds[specID]`) under **Stored Builds**. Saving builds from the UI is not implemented yet.
+- Lists the current spec's Blizzard loadouts. The applied build has a gold bar; the build the tree is currently showing has a tinted background.
+- **Click** a build to open it in the normal, editable tree without applying it (no prompt unless you've made edits). **Apply Changes** saves your edits into it and switches to it. (WoW can only save a loadout by applying it.) Click the applied build to go back to it.
+- **Double-click** a build to save and switch to it.
+- Builds can't be clicked while talents are being changed. Loads are spaced out to avoid "You can't do that right now", and the tree fades in after a swap to hide Blizzard's rebuild flicker.
+
+### Variations
+
+- **+** on a loadout creates a local **variation**: a copy of its build, stored by the addon, listed under the loadout in a collapsible tree. **+** on a variation copies that variation.
+- Variations behave like separate builds, but applying one saves its talents into the parent Blizzard loadout, so it **shares the parent's action bars**.
+- The first variation also stores the parent's own talents as a hidden **base** build. Selecting the parent loads the base build, and the parent is shown as applied only when the base build is what it holds.
+- The addon tracks which build each loadout holds. If a loadout's saved talents change outside the panel (Apply Changes after editing, Blizzard's dropdown, or while the addon was disabled), it matches them to one of its builds, or, if none match, saves them into the build that was active (with a chat notice for changes found at login).
+- **Gear** on a loadout opens Blizzard's loadout settings; on a variation it offers Rename and Delete. A variation the loadout currently holds can't be deleted; switch to another build first. Deleting a Blizzard loadout removes its variations.
 
 ## Install
 
@@ -18,6 +25,7 @@ Copy this folder into `World of Warcraft\_retail_\Interface\AddOns\FuriedLoadout
 ## Files
 
 - `FuriedLoadoutManager.toc`: addon manifest
-- `Core.lua`: saved variables and data access helpers
+- `Core.lua`: saved variables (per character) and variation records
+- `LoadoutString.lua`: talent string parsing, comparison, and staging a build onto the live tree
 - `BuildList.xml`: row template
 - `BuildList.lua`: the scrollable panel attached to `PlayerSpellsFrame.TalentsFrame`
