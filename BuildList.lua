@@ -181,13 +181,25 @@ function BuildListMixin:OnHide()
 	self:ShowTreeNow()
 end
 
--- Hide the tree (buttons, edges, gates all live in ButtonsParent) until Blizzard has
--- stopped rebuilding it, then fade it back in. Always restored within TREE_MAX_HIDE_SECONDS.
-function BuildListMixin:HideTreeUntilSettled()
-	local buttonsParent = self.talentsFrame.ButtonsParent
-	if not buttonsParent then
+-- Frames faded during a swap: the tree (buttons, edges and gates all live in ButtonsParent)
+-- and the hero talent header in the middle (spec icon, name, background). Blizzard only
+-- shows/hides these, never changes their alpha, so fading them doesn't fight its code.
+function BuildListMixin:SetTreeAlpha(alpha)
+	local talentsFrame = self.talentsFrame
+	if not talentsFrame then
 		return
 	end
+	if talentsFrame.ButtonsParent then
+		talentsFrame.ButtonsParent:SetAlpha(alpha)
+	end
+	if talentsFrame.HeroTalentsContainer then
+		talentsFrame.HeroTalentsContainer:SetAlpha(alpha)
+	end
+end
+
+-- Hide the tree until Blizzard has stopped rebuilding it, then fade it back in.
+-- Always restored within TREE_MAX_HIDE_SECONDS.
+function BuildListMixin:HideTreeUntilSettled()
 
 	local fader = self.treeFader
 	if not fader then
@@ -197,7 +209,7 @@ function BuildListMixin:HideTreeUntilSettled()
 		self.treeFader = fader
 	end
 
-	buttonsParent:SetAlpha(0)
+	self:SetTreeAlpha(0)
 	self.treeFadeStart = GetTime()
 	self.treeFadeFramesQuiet = 0
 	self.treeFadeInStart = nil
@@ -210,13 +222,12 @@ function BuildListMixin:OnTreeRebuilt()
 		self.treeFadeFramesQuiet = 0
 		if self.treeFadeInStart then
 			self.treeFadeInStart = nil
-			self.talentsFrame.ButtonsParent:SetAlpha(0)
+			self:SetTreeAlpha(0)
 		end
 	end
 end
 
 function BuildListMixin:UpdateTreeFade()
-	local buttonsParent = self.talentsFrame.ButtonsParent
 	local now = GetTime()
 
 	if not self.treeFadeInStart then
@@ -230,7 +241,7 @@ function BuildListMixin:UpdateTreeFade()
 	end
 
 	local alpha = math.min(1, (now - self.treeFadeInStart) / TREE_FADE_IN_SECONDS)
-	buttonsParent:SetAlpha(alpha)
+	self:SetTreeAlpha(alpha)
 	if alpha >= 1 or (now - self.treeFadeStart) >= TREE_MAX_HIDE_SECONDS + TREE_FADE_IN_SECONDS then
 		self:ShowTreeNow()
 	end
@@ -241,10 +252,7 @@ function BuildListMixin:ShowTreeNow()
 		self.treeFader:Hide()
 	end
 	self.treeFadeInStart = nil
-	local buttonsParent = self.talentsFrame and self.talentsFrame.ButtonsParent
-	if buttonsParent then
-		buttonsParent:SetAlpha(1)
-	end
+	self:SetTreeAlpha(1)
 end
 
 function BuildListMixin:OnEvent()
