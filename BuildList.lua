@@ -13,8 +13,6 @@ local DOUBLE_CLICK_SECONDS = 0.4
 -- (Blizzard's own commit timeout is 6s), so a stale one can't mark the wrong loadout.
 local PENDING_APPLY_SECONDS = 10
 local PENDING_POLL_SECONDS = 0.25
--- After a talent change ends, wait this long for events to settle before checking it.
-local COMMIT_SETTLE_SECONDS = 0.3
 local VERIFY_DELAYS = { 0.5, 1.5, 3 }
 -- WoW rejects talent loads that come too close together ("You can't do that right now"),
 -- so loads from the panel are spaced out, latest click wins, and retried on failure.
@@ -131,14 +129,27 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 			self:UpdateConfirmedApplied()
 		end
 		if reason == TalentFrameBaseMixin.CommitUpdateReasons.CommitSucceeded then
-			-- Don't take "succeeded" at face value (a cancelled cast can end up here too):
-			-- check the talents actually changed once things settle.
-			if self.pendingApplyConfigID then
-				C_Timer.After(COMMIT_SETTLE_SECONDS, function() self:EvaluatePendingCommit() end)
+			-- With a talent-change cast, only the cast's own result counts (a cancelled cast
+			-- can still end up here); instant changes have no cast and can't be cancelled.
+			if self.pendingApplyConfigID and not self.talentCastActive then
+				self:FinishPendingApply()
 			end
 		elseif reason == TalentFrameBaseMixin.CommitUpdateReasons.CommitFailed then
 			self:OnCommitFailed()
 		end
+	end)
+
+	-- The talent-change cast (the same signal Blizzard's talent frame uses for "complete").
+	-- Registered all the time: the cast can finish after the window is closed.
+	local castWatcher = CreateFrame("Frame", nil, self)
+	castWatcher:RegisterUnitEvent("UNIT_SPELLCAST_START", "player")
+	castWatcher:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
+	castWatcher:RegisterUnitEvent("UNIT_SPELLCAST_INTERRUPTED", "player")
+	castWatcher:RegisterUnitEvent("UNIT_SPELLCAST_FAILED", "player")
+	castWatcher:RegisterUnitEvent("UNIT_SPELLCAST_FAILED_QUIET", "player")
+	castWatcher:RegisterUnitEvent("UNIT_SPELLCAST_STOP", "player")
+	castWatcher:SetScript("OnEvent", function(_, event, ...)
+		self:OnTalentCastEvent(event, select(3, ...))
 	end)
 	hooksecurefunc(playerSpellsFrame, "UpdateSize", function() self:UpdateLayout() end)
 	EventRegistry:RegisterCallback("TalentFrameBase.ButtonsUpdated", self.OnTreeRebuilt, self)
@@ -679,56 +690,32 @@ function BuildListMixin:UpdateConfirmedApplied()
 	local specID = self:GetSpecID()
 	self.confirmedAppliedSpecID = specID
 	self.confirmedAppliedConfigID = ns.GetActiveConfigID(specID)
-	-- The applied talents themselves, to tell afterwards whether a change really happened.
-	if not talentsFrame:HasAnyConfigChanges() then
-		self.confirmedLiveFingerprint = self:GetLiveFingerprint() or self.confirmedLiveFingerprint
-	end
 end
 
--- Fingerprint of the talents on the live tree (purchased nodes only). Only meaningful
--- with nothing staged.
-function BuildListMixin:GetLiveFingerprint()
-	local talentsFrame = self.talentsFrame
-	if talentsFrame:IsInspecting() then
-		return nil
-	end
-	local ok, liveString = pcall(talentsFrame.GetLoadoutExportString, talentsFrame)
-	if not ok or not liveString or liveString == "" then
-		return nil
-	end
-	return ns.FingerprintLoadoutString(talentsFrame, liveString)
-end
+local TALENT_CHANGE_SPELL_ID = Constants.TraitConsts.COMMIT_COMBAT_TRAIT_CONFIG_CHANGES_SPELL_ID
 
--- A talent change into a loadout opened here has ended (or stopped progressing). Decide
--- from the talents themselves whether it applied: Blizzard's success/failure signals and
--- "nothing left staged" aren't reliable when a cast is cancelled.
-local COMMIT_RECHECKS = 4
-local COMMIT_RECHECK_SECONDS = 0.4
-
-function BuildListMixin:EvaluatePendingCommit(attempt)
-	attempt = attempt or 0
-	local talentsFrame = self.talentsFrame
-	local configID = self.pendingApplyConfigID
-	if not configID or talentsFrame:IsCommitInProgress() then
+-- Talent-change cast results decide whether a change into a loadout opened here applied:
+-- succeeded -> applied; interrupted/failed (e.g. moving) -> restore the applied build.
+function BuildListMixin:OnTalentCastEvent(event, spellID)
+	if spellID ~= TALENT_CHANGE_SPELL_ID then
 		return
 	end
-	local before = self.pendingPreCommitFingerprint
-	local stillStaged = talentsFrame:HasAnyConfigChanges()
-	local now = not stillStaged and self:GetLiveFingerprint()
-
-	if not stillStaged and (before == nil or now == nil or now ~= before) then
-		-- The applied talents changed: it went through.
-		self:FinishPendingApply()
-	elseif not stillStaged and attempt < COMMIT_RECHECKS then
-		-- Talents look unchanged; the live tree may just not have caught up yet.
-		C_Timer.After(COMMIT_RECHECK_SECONDS, function()
-			if self.pendingApplyConfigID == configID then
-				self:EvaluatePendingCommit(attempt + 1)
-			end
-		end)
-	else
-		-- Changes are still staged, or the talents never changed: it didn't apply.
-		self:OnCommitFailed()
+	if event == "UNIT_SPELLCAST_START" then
+		self.talentCastActive = true
+	elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+		self.talentCastActive = false
+		if self.pendingApplyConfigID then
+			self:FinishPendingApply()
+		end
+	elseif event == "UNIT_SPELLCAST_INTERRUPTED" or event == "UNIT_SPELLCAST_FAILED"
+		or event == "UNIT_SPELLCAST_FAILED_QUIET" then
+		local wasActive = self.talentCastActive
+		self.talentCastActive = false
+		if self.pendingApplyConfigID or wasActive then
+			self:OnCommitFailed()
+		end
+	elseif event == "UNIT_SPELLCAST_STOP" then
+		self.talentCastActive = false
 	end
 end
 
@@ -785,17 +772,12 @@ function BuildListMixin:RestoreAfterFailedCommit(appliedConfigID, specID)
 	self:QueueRefresh()
 end
 
--- Remember which loadout a commit is saving into, then watch until the talent-change
--- cast is done (no commit in progress, nothing staged) and finish it. This doesn't rely
--- on any single Blizzard callback; the commit-succeeded hook may just finish it sooner.
+-- Remember which loadout a commit is saving into. The talent-change cast's result
+-- (OnTalentCastEvent), or Blizzard's success for instant changes, finishes it; this
+-- watcher only times out a change that never reports back.
 function BuildListMixin:SetPendingApply(configID)
-	-- Snapshot the applied talents (taken before anything was staged) to compare against.
-	if not self.pendingApplyConfigID then
-		self.pendingPreCommitFingerprint = self.confirmedLiveFingerprint
-	end
 	self.pendingApplyConfigID = configID
 	self.pendingApplyTime = GetTime()
-	self.pendingApplySawCommit = false
 	local token = self:NextActionToken()
 
 	if self.pendingApplyTicker then
@@ -806,22 +788,19 @@ function BuildListMixin:SetPendingApply(configID)
 			ticker:Cancel()
 			return
 		end
+		-- Normally the cast events (or Blizzard's instant-commit success) settle it. If
+		-- nothing has after a while and no change is running, it didn't apply.
 		local talentsFrame = self.talentsFrame
-		if talentsFrame:IsCommitInProgress() then
-			self.pendingApplySawCommit = true
+		local elapsed = GetTime() - self.pendingApplyTime
+		-- Hard cap in case a cast event was missed (e.g. a reload mid-cast).
+		local running = talentsFrame:IsCommitInProgress() or self.talentCastActive
+		if running and elapsed <= PENDING_APPLY_SECONDS * 2 then
 			return
 		end
-		-- The change has stopped (the cast ran or was cancelled), or never got going:
-		-- check what actually happened.
-		local elapsed = GetTime() - self.pendingApplyTime
-		local stopped = self.pendingApplySawCommit or elapsed > 1
-		if stopped or elapsed > PENDING_APPLY_SECONDS then
+		if elapsed > PENDING_APPLY_SECONDS then
 			ticker:Cancel()
-			C_Timer.After(COMMIT_SETTLE_SECONDS, function()
-				if self.actionToken == token then
-					self:EvaluatePendingCommit()
-				end
-			end)
+			self.talentCastActive = false
+			self:OnCommitFailed()
 		end
 	end)
 end
