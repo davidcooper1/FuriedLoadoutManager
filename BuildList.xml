@@ -48,14 +48,36 @@
 				<NormalTexture file="Interface\WorldMap\GEAR_64GREY" alpha="0.6"/>
 				<HighlightTexture file="Interface\WorldMap\GEAR_64GREY" alphaMode="ADD" alpha="0.6"/>
 			</Button>
+			<!-- Variation rows: delete (rightmost) and rename, in place of the gear.
+			     Delete is Blizzard's trash glyph from Interface\Common\CommonIcons (gold at
+			     x 4-100, y 778-874; grey at y 880-976). Rename is the addon's pencil, drawn to
+			     match (tools/make_rename_icon.py). Grey at rest, gold on hover. -->
+			<Button parentKey="DeleteButton" hidden="true" propagateMouseInput="Motion">
+				<Size x="16" y="16"/>
+				<Anchors>
+					<Anchor point="RIGHT" x="-4" y="0"/>
+				</Anchors>
+				<NormalTexture file="Interface\Common\CommonIcons">
+					<TexCoords left="0.001953125" right="0.048828125" top="0.859375" bottom="0.953125"/>
+				</NormalTexture>
+				<HighlightTexture file="Interface\Common\CommonIcons" alphaMode="BLEND">
+					<TexCoords left="0.001953125" right="0.048828125" top="0.759765625" bottom="0.853515625"/>
+				</HighlightTexture>
+			</Button>
+			<Button parentKey="RenameButton" hidden="true" propagateMouseInput="Motion">
+				<Size x="16" y="16"/>
+				<Anchors>
+					<Anchor point="RIGHT" relativeKey="$parent.DeleteButton" relativePoint="LEFT" x="-4" y="0"/>
+				</Anchors>
+				<NormalTexture file="Interface\AddOns\FuriedLoadoutManager\Media\Rename-Disabled"/>
+				<HighlightTexture file="Interface\AddOns\FuriedLoadoutManager\Media\Rename" alphaMode="BLEND"/>
+			</Button>
 			<!-- Blizzard's native copy glyph from Interface\Common\CommonIcons (2048x1024 sheet;
 			     gold at x 2-34, grey at x 36-68, y 979-1011), the same icon family as its
 			     trash/undo icons. Grey at rest to sit with the grey gear, gold on hover. -->
+			<!-- Anchored in Lua: left of the gear on loadouts, left of rename on variations. -->
 			<Button parentKey="CopyButton" hidden="true" propagateMouseInput="Motion">
 				<Size x="16" y="16"/>
-				<Anchors>
-					<Anchor point="RIGHT" relativeKey="$parent.GearButton" relativePoint="LEFT" x="-4" y="0"/>
-				</Anchors>
 				<NormalTexture file="Interface\Common\CommonIcons">
 					<TexCoords left="0.017578125" right="0.033203125" top="0.9560546875" bottom="0.9873046875"/>
 				</NormalTexture>

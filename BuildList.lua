@@ -1126,12 +1126,20 @@ end
 local PARENT_TEXT_INDENT = 20   -- room for the expand/collapse toggle
 local VARIANT_TEXT_INDENT = 34
 
--- Hover buttons: copy (new variation) and a gear (settings).
+-- Hover buttons, right to left:
+--   loadouts:   gear (Blizzard's loadout settings), copy (new variation)
+--   variations: delete, rename, copy
 local function SetRowButtonsShown(row, shown)
 	local data = row.elementData
 	shown = shown and data and not data.isHeader and not (row.owner and row.owner:IsChangingTalents())
-	row.GearButton:SetShown(shown)
+	local isVariation = data and data.kind == "variant"
+	row.GearButton:SetShown(shown and not isVariation)
+	row.DeleteButton:SetShown(shown and isVariation)
+	row.RenameButton:SetShown(shown and isVariation)
 	row.CopyButton:SetShown(shown)
+
+	row.CopyButton:ClearAllPoints()
+	row.CopyButton:SetPoint("RIGHT", isVariation and row.RenameButton or row.GearButton, "LEFT", -4, 0)
 
 	-- Keep the name clear of the buttons while they're visible.
 	row.Text:SetPoint("RIGHT", shown and row.CopyButton or row, shown and "LEFT" or "RIGHT", -4, 0)
@@ -1193,14 +1201,37 @@ local function RowButton_OnLeave(button)
 end
 
 local function GearButton_OnEnter(button)
-	local data = button:GetParent().elementData
 	GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
-	if data and data.kind == "variant" then
-		GameTooltip_SetTitle(GameTooltip, "Variation Settings")
-	else
-		GameTooltip_SetTitle(GameTooltip, TALENT_FRAME_DROP_DOWN_TOOLTIP_EDIT or "Loadout Settings")
-	end
+	GameTooltip_SetTitle(GameTooltip, TALENT_FRAME_DROP_DOWN_TOOLTIP_EDIT or "Loadout Settings")
 	GameTooltip:Show()
+end
+
+local function RenameButton_OnEnter(button)
+	GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
+	GameTooltip_SetTitle(GameTooltip, "Rename")
+	GameTooltip:Show()
+end
+
+local function RenameButton_OnClick(button)
+	local row = button:GetParent()
+	if row.owner:IsChangingTalents() then
+		return
+	end
+	row.owner:RenameVariation(row.elementData)
+end
+
+local function DeleteButton_OnEnter(button)
+	GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
+	GameTooltip_SetTitle(GameTooltip, DELETE or "Delete")
+	GameTooltip:Show()
+end
+
+local function DeleteButton_OnClick(button)
+	local row = button:GetParent()
+	if row.owner:IsChangingTalents() then
+		return
+	end
+	row.owner:DeleteVariation(row.elementData)
 end
 
 local function GearButton_OnClick(button)
@@ -1208,7 +1239,7 @@ local function GearButton_OnClick(button)
 	if row.owner:IsChangingTalents() then
 		return
 	end
-	row.owner:OpenSettings(row.elementData, button)
+	row.owner:OpenSettings(row.elementData)
 end
 
 local function CopyButton_OnEnter(button)
@@ -1236,19 +1267,13 @@ local function ExpandButton_OnClick(button)
 	row.owner:ToggleExpanded(row.elementData)
 end
 
--- Loadouts: Blizzard's settings dialog (same as the gear in its loadout dropdown).
--- Variations: a small menu to rename or delete.
-function BuildListMixin:OpenSettings(data, anchor)
-	if not data or not data.configID then
+-- Loadouts only: Blizzard's settings dialog (same as the gear in its loadout dropdown).
+-- Variations have their own rename and delete buttons.
+function BuildListMixin:OpenSettings(data)
+	if not data or not data.configID or data.kind == "variant" then
 		return
 	end
-	if data.kind == "variant" then
-		MenuUtil.CreateContextMenu(anchor, function(_, rootDescription)
-			rootDescription:CreateTitle(data.text)
-			rootDescription:CreateButton("Rename", function() self:RenameVariation(data) end)
-			rootDescription:CreateButton(DELETE or "Delete", function() self:DeleteVariation(data) end)
-		end)
-	elseif ClassTalentLoadoutEditDialog then
+	if ClassTalentLoadoutEditDialog then
 		ClassTalentLoadoutEditDialog:ShowDialog(data.configID)
 	end
 end
@@ -1295,6 +1320,12 @@ function BuildListMixin:InitRow(row, elementData)
 		row.CopyButton:SetScript("OnEnter", CopyButton_OnEnter)
 		row.CopyButton:SetScript("OnLeave", RowButton_OnLeave)
 		row.CopyButton:SetScript("OnClick", CopyButton_OnClick)
+		row.RenameButton:SetScript("OnEnter", RenameButton_OnEnter)
+		row.RenameButton:SetScript("OnLeave", RowButton_OnLeave)
+		row.RenameButton:SetScript("OnClick", RenameButton_OnClick)
+		row.DeleteButton:SetScript("OnEnter", DeleteButton_OnEnter)
+		row.DeleteButton:SetScript("OnLeave", RowButton_OnLeave)
+		row.DeleteButton:SetScript("OnClick", DeleteButton_OnClick)
 		row.ExpandButton:SetScript("OnClick", ExpandButton_OnClick)
 	end
 	row.owner = self

@@ -2,7 +2,7 @@
 
 A retail World of Warcraft addon for storing more talent builds than the default client allows.
 
-## Current state (v0.6.1)
+## Current state (v0.6.2)
 
 - Adds a scrollable **Talent Builds** panel on the left of the Talents tab. While that tab is showing, the window is widened by the panel's width and the tree is shifted right, so the panel never covers talent nodes. Other tabs and inspect use Blizzard's normal layout.
 - Lists the current spec's Blizzard loadouts. The applied build has a gold bar; the build the tree is currently showing has a tinted background.
@@ -16,7 +16,7 @@ A retail World of Warcraft addon for storing more talent builds than the default
 - Variations behave like separate builds, but applying one saves its talents into the parent Blizzard loadout, so it **shares the parent's action bars**.
 - The first variation also stores the parent's own talents as a hidden **base** build. Selecting the parent loads the base build, and the parent is shown as applied only when the base build is what it holds.
 - The addon tracks which build each loadout holds. If a loadout's saved talents change outside the panel (Apply Changes after editing, Blizzard's dropdown, or while the addon was disabled), it matches them to one of its builds, or, if none match, saves them into the build that was active (with a chat notice for changes found at login).
-- **Gear** on a loadout opens Blizzard's loadout settings; on a variation it offers Rename and Delete. A variation the loadout currently holds can't be deleted; switch to another build first. Deleting a Blizzard loadout removes its variations.
+- **Gear** on a loadout opens Blizzard's loadout settings. Variations have **rename** (pencil) and **delete** (trash) buttons instead. A variation the loadout currently holds can't be deleted; switch to another build first. Deleting a Blizzard loadout removes its variations.
 
 ## Install
 
@@ -26,6 +26,7 @@ Copy this folder into `World of Warcraft\_retail_\Interface\AddOns\FuriedLoadout
 
 - `FuriedLoadoutManager.toc`: addon manifest
 - `Core.lua`: saved variables (per character) and variation records
+- `Media/`: the rename (pencil) icon, gold and grey, drawn to match Blizzard's CommonIcons glyphs (regenerate with `tools/make_rename_icon.py Media`)
 - `LoadoutString.lua`: talent string parsing, comparison, and staging a build onto the live tree
 - `BuildList.xml`: row template
 - `BuildList.lua`: the scrollable panel attached to `PlayerSpellsFrame.TalentsFrame`
