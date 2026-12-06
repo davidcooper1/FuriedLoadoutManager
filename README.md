@@ -2,7 +2,7 @@
 
 A retail World of Warcraft addon for storing more talent builds than the default client allows.
 
-## Current state (v0.6.0)
+## Current state (v0.6.1)
 
 - Adds a scrollable **Talent Builds** panel on the left of the Talents tab. While that tab is showing, the window is widened by the panel's width and the tree is shifted right, so the panel never covers talent nodes. Other tabs and inspect use Blizzard's normal layout.
 - Lists the current spec's Blizzard loadouts. The applied build has a gold bar; the build the tree is currently showing has a tinted background.
@@ -12,7 +12,7 @@ A retail World of Warcraft addon for storing more talent builds than the default
 
 ### Variations
 
-- **+** on a loadout creates a local **variation**: a copy of its build, stored by the addon, listed under the loadout in a collapsible tree. **+** on a variation copies that variation.
+- The **copy** button on a loadout creates a local **variation**: a copy of its build, stored by the addon, listed under the loadout in a collapsible tree. The copy button on a variation copies that variation.
 - Variations behave like separate builds, but applying one saves its talents into the parent Blizzard loadout, so it **shares the parent's action bars**.
 - The first variation also stores the parent's own talents as a hidden **base** build. Selecting the parent loads the base build, and the parent is shown as applied only when the base build is what it holds.
 - The addon tracks which build each loadout holds. If a loadout's saved talents change outside the panel (Apply Changes after editing, Blizzard's dropdown, or while the addon was disabled), it matches them to one of its builds, or, if none match, saves them into the build that was active (with a chat notice for changes found at login).

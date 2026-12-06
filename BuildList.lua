@@ -1027,7 +1027,7 @@ StaticPopupDialogs["FURIED_LOADOUT_DELETE_VARIATION"] = {
 	showAlert = true,
 }
 
--- "+" on a loadout copies its base build; "+" on a variation copies that variation.
+-- Copy on a loadout copies its base build; copy on a variation copies that variation.
 function BuildListMixin:CreateVariation(data)
 	local configID = data.configID
 	local record = ns.GetLoadoutRecord(configID)
@@ -1126,15 +1126,15 @@ end
 local PARENT_TEXT_INDENT = 20   -- room for the expand/collapse toggle
 local VARIANT_TEXT_INDENT = 34
 
--- Hover buttons: "+" (new variation) and a gear (settings).
+-- Hover buttons: copy (new variation) and a gear (settings).
 local function SetRowButtonsShown(row, shown)
 	local data = row.elementData
 	shown = shown and data and not data.isHeader and not (row.owner and row.owner:IsChangingTalents())
 	row.GearButton:SetShown(shown)
-	row.PlusButton:SetShown(shown)
+	row.CopyButton:SetShown(shown)
 
 	-- Keep the name clear of the buttons while they're visible.
-	row.Text:SetPoint("RIGHT", shown and row.PlusButton or row, shown and "LEFT" or "RIGHT", -4, 0)
+	row.Text:SetPoint("RIGHT", shown and row.CopyButton or row, shown and "LEFT" or "RIGHT", -4, 0)
 end
 
 local function Row_ShowTooltip(row)
@@ -1211,7 +1211,7 @@ local function GearButton_OnClick(button)
 	row.owner:OpenSettings(row.elementData, button)
 end
 
-local function PlusButton_OnEnter(button)
+local function CopyButton_OnEnter(button)
 	local data = button:GetParent().elementData
 	GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
 	GameTooltip_SetTitle(GameTooltip, "New Variation")
@@ -1223,7 +1223,7 @@ local function PlusButton_OnEnter(button)
 	GameTooltip:Show()
 end
 
-local function PlusButton_OnClick(button)
+local function CopyButton_OnClick(button)
 	local row = button:GetParent()
 	if row.owner:IsChangingTalents() then
 		return
@@ -1292,9 +1292,9 @@ function BuildListMixin:InitRow(row, elementData)
 		row.GearButton:SetScript("OnEnter", GearButton_OnEnter)
 		row.GearButton:SetScript("OnLeave", RowButton_OnLeave)
 		row.GearButton:SetScript("OnClick", GearButton_OnClick)
-		row.PlusButton:SetScript("OnEnter", PlusButton_OnEnter)
-		row.PlusButton:SetScript("OnLeave", RowButton_OnLeave)
-		row.PlusButton:SetScript("OnClick", PlusButton_OnClick)
+		row.CopyButton:SetScript("OnEnter", CopyButton_OnEnter)
+		row.CopyButton:SetScript("OnLeave", RowButton_OnLeave)
+		row.CopyButton:SetScript("OnClick", CopyButton_OnClick)
 		row.ExpandButton:SetScript("OnClick", ExpandButton_OnClick)
 	end
 	row.owner = self
@@ -1329,7 +1329,7 @@ function BuildListMixin:InitRow(row, elementData)
 	else
 		row.ExpandButton:SetShown(elementData.hasChildren)
 		if elementData.hasChildren then
-			local texture = elementData.expanded and "Interface\\Buttons\\UI-MinusButton-Up" or "Interface\\Buttons\\UI-PlusButton-Up"
+			local texture = elementData.expanded and "Interface\\Buttons\\UI-MinusButton-Up" or "Interface\\Buttons\\UI-CopyButton-Up"
 			row.ExpandButton:SetNormalTexture(texture)
 		end
 		row.Text:SetPoint("LEFT", PARENT_TEXT_INDENT, 0)

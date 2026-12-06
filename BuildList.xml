@@ -39,7 +39,7 @@
 				<NormalTexture file="Interface\Buttons\UI-PlusButton-Up"/>
 				<HighlightTexture file="Interface\Buttons\UI-PlusButton-Hilight" alphaMode="ADD"/>
 			</Button>
-			<!-- Shown while the row is hovered. Right to left: gear, then plus. -->
+			<!-- Shown while the row is hovered. Right to left: gear, then copy (new variation). -->
 			<Button parentKey="GearButton" hidden="true" propagateMouseInput="Motion">
 				<Size x="16" y="16"/>
 				<Anchors>
@@ -48,13 +48,20 @@
 				<NormalTexture file="Interface\WorldMap\GEAR_64GREY" alpha="0.6"/>
 				<HighlightTexture file="Interface\WorldMap\GEAR_64GREY" alphaMode="ADD" alpha="0.6"/>
 			</Button>
-			<Button parentKey="PlusButton" hidden="true" propagateMouseInput="Motion">
-				<Size x="14" y="14"/>
+			<!-- Blizzard's native copy glyph from Interface\Common\CommonIcons (2048x1024 sheet;
+			     gold at x 2-34, grey at x 36-68, y 979-1011), the same icon family as its
+			     trash/undo icons. Grey at rest to sit with the grey gear, gold on hover. -->
+			<Button parentKey="CopyButton" hidden="true" propagateMouseInput="Motion">
+				<Size x="16" y="16"/>
 				<Anchors>
 					<Anchor point="RIGHT" relativeKey="$parent.GearButton" relativePoint="LEFT" x="-4" y="0"/>
 				</Anchors>
-				<NormalTexture file="Interface\PaperDollInfoFrame\Character-Plus" alpha="0.75"/>
-				<HighlightTexture file="Interface\PaperDollInfoFrame\Character-Plus" alphaMode="ADD" alpha="0.6"/>
+				<NormalTexture file="Interface\Common\CommonIcons">
+					<TexCoords left="0.017578125" right="0.033203125" top="0.9560546875" bottom="0.9873046875"/>
+				</NormalTexture>
+				<HighlightTexture file="Interface\Common\CommonIcons" alphaMode="BLEND">
+					<TexCoords left="0.0009765625" right="0.0166015625" top="0.9560546875" bottom="0.9873046875"/>
+				</HighlightTexture>
 			</Button>
 		</Frames>
 		<HighlightTexture>
