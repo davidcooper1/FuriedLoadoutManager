@@ -125,6 +125,8 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 			-- Talent changes made through the UI from here on are expected; see ReconcileRecord.
 			self.sawCommitThisSession = true
 			self:CaptureCommitAttempt()
+			-- New change: no cast result yet.
+			self.commitCastResult = nil
 			if reason ~= TalentFrameBaseMixin.CommitUpdateReasons.InstantCommit then
 				self:OnCommitCastExpected()
 			end
@@ -133,10 +135,13 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 		if reason == TalentFrameBaseMixin.CommitUpdateReasons.InstantCommit then
 			self:UpdateConfirmedApplied()
 		end
-		-- While the talent-change cast is running, only its own result counts: Blizzard can
-		-- report success for a cancelled cast, and its 6s backup timer reports failure for a
-		-- cast that's still going. Instant changes have no cast and can't be cancelled.
-		if self.talentCastGUID then
+		-- When the change has a talent-change cast, only the cast's result counts, while it
+		-- runs and after it ends: Blizzard can report success for a cancelled cast, its 6s
+		-- backup timer reports failure for a cast that's still going, and the game can send
+		-- CONFIG_COMMIT_FAILED right after a cast that succeeded (then success a moment later).
+		-- Instant changes have no cast and can't be cancelled; Blizzard's result counts there.
+		if self.talentCastGUID or self.commitCastResult then
+			ns.Debug("ignoring Blizzard commit result", reason, "cast:", self.commitCastResult or "running")
 			return
 		end
 		if reason == TalentFrameBaseMixin.CommitUpdateReasons.CommitSucceeded then
@@ -747,6 +752,7 @@ function BuildListMixin:OnTalentCastEvent(event, castGUID, spellID)
 	if event == "UNIT_SPELLCAST_SUCCEEDED" then
 		ns.Debug("talent cast succeeded", castGUID)
 		self.talentCastGUID = nil
+		self.commitCastResult = "succeeded"
 		if self.pendingApplyConfigID then
 			self:FinishPendingApply()
 		end
@@ -754,6 +760,7 @@ function BuildListMixin:OnTalentCastEvent(event, castGUID, spellID)
 		or event == "UNIT_SPELLCAST_FAILED_QUIET" then
 		ns.Debug("talent cast", event, castGUID)
 		self.talentCastGUID = nil
+		self.commitCastResult = "failed"
 		self:OnCommitFailed()
 	end
 end
