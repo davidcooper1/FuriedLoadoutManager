@@ -123,6 +123,7 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 		if configID ~= nil then
 			-- Talent changes made through the UI from here on are expected; see ReconcileRecord.
 			self.sawCommitThisSession = true
+			self:CaptureCommitAttempt()
 			return
 		end
 		if reason == TalentFrameBaseMixin.CommitUpdateReasons.InstantCommit then
@@ -499,7 +500,9 @@ end
 -- Until then the applied build is unchanged.
 --   Plain loadout: staged with LoadConfig (autoApply=false), like the dropdown.
 --   Base build / variation: staged from its talent string (reset tree, buy each node).
-function BuildListMixin:EditTarget(configID, entryKey)
+-- force: reopen even if it looks open already, without the discard-changes prompt
+-- (used to restore the build that was being applied after a cancelled change).
+function BuildListMixin:EditTarget(configID, entryKey, force)
 	self:NextActionToken()
 	self.applyAfterLoadKey = nil -- a new click supersedes any earlier double-click
 	local talentsFrame = self.talentsFrame
@@ -513,7 +516,9 @@ function BuildListMixin:EditTarget(configID, entryKey)
 
 	-- The applied build: show it as-is. If something else was open (or about to be),
 	-- drop its staged changes; the committed talents are this build.
-	if self:IsAppliedTarget(configID, entryKey) then
+	-- (Skipped when forced: the caller knows it isn't the applied build, even if the
+	-- game's record of the applied loadout hasn't caught up yet.)
+	if not force and self:IsAppliedTarget(configID, entryKey) then
 		if shownKey ~= key or loadSystemSelection ~= configID or self.editingConfigID then
 			self:ConfirmDiscardChanges(function()
 				if loadSystemSelection == configID and not talentsFrame:HasAnyConfigChanges() then
@@ -545,7 +550,7 @@ function BuildListMixin:EditTarget(configID, entryKey)
 	end
 
 	-- Already open (or about to be): keep the edits made so far.
-	if self:IsOpenForEditing(configID, entryKey) or self:IsTargetQueued(configID, entryKey) then
+	if not force and (self:IsOpenForEditing(configID, entryKey) or self:IsTargetQueued(configID, entryKey)) then
 		return
 	end
 
@@ -616,6 +621,10 @@ function BuildListMixin:EditTarget(configID, entryKey)
 	end
 
 	-- No "leave Default Loadout" prompt: nothing is applied until Apply Changes.
+	if force then
+		self:QueueLoad(configID, entryKey, function() Stage(0) end)
+		return
+	end
 	self:ConfirmDiscardChanges(function()
 		self:QueueLoad(configID, entryKey, function() Stage(0) end)
 	end, Cancel)
@@ -721,6 +730,25 @@ end
 
 local FAILED_COMMIT_RESTORE_DELAYS = { 0.1, 0.6 }
 
+-- The build a starting talent change is applying (loadout + which of its builds), so a
+-- cancelled change can leave it open in the tree.
+function BuildListMixin:CaptureCommitAttempt()
+	local selection = self.talentsFrame.LoadSystem:GetSelectionID()
+	if not selection then
+		self.commitAttempt = nil
+		return
+	end
+	local entryKey
+	if self.editingConfigID == selection and self.editingEntry then
+		entryKey = self.editingEntry
+	else
+		-- A plain load of the loadout applies whichever of its builds it holds.
+		local record = ns.GetLoadoutRecord(selection)
+		entryKey = record and record.active or nil
+	end
+	self.commitAttempt = { configID = selection, entryKey = entryKey }
+end
+
 function BuildListMixin:OnCommitFailed()
 	self.pendingApplyConfigID = nil
 	if self.pendingApplyTicker then
@@ -737,10 +765,13 @@ function BuildListMixin:OnCommitFailed()
 		end
 	end
 
-	-- Go back to the build that's actually applied. Done after Blizzard's own failure
+	-- Mark the build that's actually applied as applied again, and keep the build that was
+	-- being applied open in the tree (not applied). Done after Blizzard's own failure
 	-- handling (ResetToLastConfigID) and any loadout events it triggers, then re-checked.
 	local appliedConfigID = self.confirmedAppliedConfigID
 	local specID = self.confirmedAppliedSpecID
+	local attempt = self.commitAttempt
+	self.commitAttempt = nil
 	local token = self:NextActionToken()
 	self.restoringFailedCommit = true
 	for index, delay in ipairs(FAILED_COMMIT_RESTORE_DELAYS) do
@@ -751,13 +782,13 @@ function BuildListMixin:OnCommitFailed()
 			if self.actionToken ~= token or self.talentsFrame:IsCommitInProgress() then
 				return
 			end
-			self:RestoreAfterFailedCommit(appliedConfigID, specID)
+			self:RestoreAfterFailedCommit(appliedConfigID, specID, attempt, index == 1)
 		end)
 	end
 	self:QueueRefresh()
 end
 
-function BuildListMixin:RestoreAfterFailedCommit(appliedConfigID, specID)
+function BuildListMixin:RestoreAfterFailedCommit(appliedConfigID, specID, attempt, isFirstCheck)
 	local talentsFrame = self.talentsFrame
 	if not appliedConfigID or specID ~= self:GetSpecID() or talentsFrame:IsInspecting() then
 		return
@@ -765,6 +796,23 @@ function BuildListMixin:RestoreAfterFailedCommit(appliedConfigID, specID)
 	if ns.GetActiveConfigID(specID) ~= appliedConfigID then
 		talentsFrame:CheckUpdateLastSelectedConfigID(appliedConfigID)
 	end
+
+	-- Reopen the build that was being applied (Blizzard's failure handling swaps the tree
+	-- back). Not possible for edits to the applied loadout itself: those aren't saved
+	-- anywhere, so that case just shows the applied build.
+	if attempt and attempt.configID ~= appliedConfigID and C_Traits.GetConfigInfo(attempt.configID) then
+		local entryKey = NormalizeEntryKey(attempt.configID, attempt.entryKey)
+		local isOpen = self:IsOpenForEditing(attempt.configID, entryKey) or self:IsTargetQueued(attempt.configID, entryKey)
+		if isFirstCheck or not isOpen then
+			self.editingConfigID = nil
+			self.editingEntry = nil
+			self.editsMade = false
+			self:EditTarget(attempt.configID, entryKey, true)
+		end
+		self:QueueRefresh()
+		return
+	end
+
 	if talentsFrame.LoadSystem:GetSelectionID() ~= appliedConfigID or talentsFrame:HasAnyConfigChanges()
 		or talentsFrame.isConfigReadyToApply or self.editingConfigID then
 		self:ReturnToApplied()
@@ -826,6 +874,7 @@ end
 -- shows next time, and the panel's gold bar) and make sure it's selected in the dropdown.
 -- Then re-check a few times, since Blizzard may reset the selection after the cast ends.
 function BuildListMixin:FinishPendingApply()
+	self.commitAttempt = nil
 	local configID = self.pendingApplyConfigID
 	local isFresh = self.pendingApplyTime and (GetTime() - self.pendingApplyTime) <= PENDING_APPLY_SECONDS
 	self.pendingApplyConfigID = nil
