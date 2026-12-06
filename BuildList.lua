@@ -125,6 +125,9 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 			self.sawCommitThisSession = true
 			return
 		end
+		if reason == TalentFrameBaseMixin.CommitUpdateReasons.InstantCommit then
+			self:UpdateConfirmedApplied()
+		end
 		if reason == TalentFrameBaseMixin.CommitUpdateReasons.CommitSucceeded then
 			if self.pendingApplyConfigID then
 				self:FinishPendingApply()
@@ -660,8 +663,27 @@ function BuildListMixin:OnOpenedLoadoutCommitting(configID)
 	end
 end
 
+-- The loadout applied before any talent change in progress. Only updated while no change
+-- is underway, so a cancelled change can be undone: committing into a loadout can mark it
+-- as last selected before the change completes, and Blizzard's own reset on failure then
+-- goes back to that loadout instead of the one actually applied.
+function BuildListMixin:UpdateConfirmedApplied()
+	if self.talentsFrame:IsCommitInProgress() or self.pendingApplyConfigID or self.restoringFailedCommit then
+		return
+	end
+	local specID = self:GetSpecID()
+	self.confirmedAppliedSpecID = specID
+	self.confirmedAppliedConfigID = ns.GetActiveConfigID(specID)
+end
+
+local FAILED_COMMIT_RESTORE_DELAYS = { 0.1, 0.6 }
+
 function BuildListMixin:OnCommitFailed()
 	self.pendingApplyConfigID = nil
+	if self.pendingApplyTicker then
+		self.pendingApplyTicker:Cancel()
+		self.pendingApplyTicker = nil
+	end
 	local restore = self.pendingActiveRestore
 	self.pendingActiveRestore = nil
 	if restore then
@@ -670,6 +692,39 @@ function BuildListMixin:OnCommitFailed()
 			record.active = restore.previous
 			record.orphan = restore.orphan
 		end
+	end
+
+	-- Go back to the build that's actually applied. Done after Blizzard's own failure
+	-- handling (ResetToLastConfigID) and any loadout events it triggers, then re-checked.
+	local appliedConfigID = self.confirmedAppliedConfigID
+	local specID = self.confirmedAppliedSpecID
+	local token = self:NextActionToken()
+	self.restoringFailedCommit = true
+	for index, delay in ipairs(FAILED_COMMIT_RESTORE_DELAYS) do
+		C_Timer.After(delay, function()
+			if index == #FAILED_COMMIT_RESTORE_DELAYS then
+				self.restoringFailedCommit = false
+			end
+			if self.actionToken ~= token or self.talentsFrame:IsCommitInProgress() then
+				return
+			end
+			self:RestoreAfterFailedCommit(appliedConfigID, specID)
+		end)
+	end
+	self:QueueRefresh()
+end
+
+function BuildListMixin:RestoreAfterFailedCommit(appliedConfigID, specID)
+	local talentsFrame = self.talentsFrame
+	if not appliedConfigID or specID ~= self:GetSpecID() or talentsFrame:IsInspecting() then
+		return
+	end
+	if ns.GetActiveConfigID(specID) ~= appliedConfigID then
+		talentsFrame:CheckUpdateLastSelectedConfigID(appliedConfigID)
+	end
+	if talentsFrame.LoadSystem:GetSelectionID() ~= appliedConfigID or talentsFrame:HasAnyConfigChanges()
+		or talentsFrame.isConfigReadyToApply or self.editingConfigID then
+		self:ReturnToApplied()
 	end
 	self:QueueRefresh()
 end
@@ -985,6 +1040,8 @@ end
 function BuildListMixin:Refresh()
 	local specID = self:GetSpecID()
 	local loadouts = ns.GetBlizzardLoadouts(specID)
+
+	self:UpdateConfirmedApplied()
 
 	self:ReconcileRecords(specID, loadouts)
 
