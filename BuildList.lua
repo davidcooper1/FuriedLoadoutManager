@@ -274,6 +274,9 @@ function BuildListMixin:HideTreeUntilSettled()
 end
 
 function BuildListMixin:OnTreeRebuilt()
+	if self.treeHeld then
+		return
+	end
 	if self.treeFader and self.treeFader:IsShown() then
 		-- Another rebuild: keep waiting (and hide again if we'd started fading in).
 		self.treeFadeFramesQuiet = 0
@@ -287,6 +290,9 @@ end
 function BuildListMixin:UpdateTreeFade()
 	local now = GetTime()
 
+	if self.treeHeld then
+		return -- a failed change is being restored (EndRestoreHold releases it)
+	end
 	if not self.treeFadeInStart then
 		self.treeFadeFramesQuiet = self.treeFadeFramesQuiet + 1
 		local hiddenFor = now - self.treeFadeStart
@@ -305,6 +311,7 @@ function BuildListMixin:UpdateTreeFade()
 end
 
 function BuildListMixin:ShowTreeNow()
+	self.treeHeld = false
 	if self.treeFader then
 		self.treeFader:Hide()
 	end
@@ -326,6 +333,7 @@ end
 
 -- Drop whatever is open here (queued loads, staged changes) and show the applied build.
 function BuildListMixin:ReturnToApplied()
+	self:EndRestoreHold()
 	local talentsFrame = self.talentsFrame
 	self:CancelQueuedLoad()
 	self.applyAfterLoadKey = nil
@@ -411,6 +419,9 @@ end
 
 -- The target the tree is showing (configID, entryKey).
 function BuildListMixin:GetShownTarget()
+	if self.restoreShownTarget then
+		return self.restoreShownTarget.configID, self.restoreShownTarget.entryKey
+	end
 	if self.queuedLoadFunc then
 		return self.queuedConfigID, self.queuedEntryKey
 	end
@@ -529,6 +540,9 @@ end
 -- force: reopen even if it looks open already, without the discard-changes prompt
 -- (used to restore the build that was being applied after a cancelled change).
 function BuildListMixin:EditTarget(configID, entryKey, force)
+	if not force then
+		self:EndRestoreHold()
+	end
 	self:NextActionToken()
 	self.applyAfterLoadKey = nil -- a new click supersedes any earlier double-click
 	local talentsFrame = self.talentsFrame
@@ -587,6 +601,8 @@ function BuildListMixin:EditTarget(configID, entryKey, force)
 	end
 
 	local function Stage(attempt)
+		-- Reopening the build of a failed change: it's about to be shown for real.
+		self:EndRestoreHold()
 		local previousSelection = talentsFrame.LoadSystem:GetSelectionID()
 		-- Staged by the dropdown-style load (LoadConfig), not node by node: clear it before
 		-- staging a string. Anything else (a string staged here, edits) is diffed from as-is.
@@ -863,6 +879,13 @@ function BuildListMixin:OnCommitFailed()
 	self.restoringFailedCommit = true
 	self.lastLoadTime = GetTime() - (MIN_LOAD_INTERVAL - RESTORE_LOAD_SPACING)
 	ns.Debug("commit failed; restoring", appliedConfigID, attempt and attempt.configID, attempt and attempt.entryKey)
+	local reopenEntry
+	if appliedConfigID and specID == self:GetSpecID() then
+		reopenEntry = self:GetReopenEntry(appliedConfigID, attempt)
+	end
+	if reopenEntry ~= nil then
+		self:BeginRestoreHold(attempt.configID, reopenEntry or nil)
+	end
 
 	-- Restore as soon as Blizzard has finished its own failure handling (its commit state
 	-- clears), then check once more shortly after.
@@ -913,18 +936,10 @@ function BuildListMixin:RestoreAfterFailedCommit(appliedConfigID, specID, attemp
 	-- back): another loadout, or another build of the applied loadout (its base build or a
 	-- variation). Not possible for plain edits to the applied build: those aren't saved
 	-- anywhere, so that case just shows the applied build.
-	local reopenEntry
-	if attempt and C_Traits.GetConfigInfo(attempt.configID) then
-		local entryKey = NormalizeEntryKey(attempt.configID, attempt.entryKey)
-		if attempt.configID ~= appliedConfigID then
-			reopenEntry = entryKey or false
-		else
-			local record = ns.GetLoadoutRecord(appliedConfigID)
-			if record and entryKey and entryKey ~= record.active and ns.GetEntryString(record, entryKey) then
-				reopenEntry = entryKey
-			end
-		end
+	if not isFirstCheck then
+		self:EndRestoreHold()
 	end
+	local reopenEntry = self:GetReopenEntry(appliedConfigID, attempt)
 	if reopenEntry ~= nil then
 		local entryKey = reopenEntry or nil
 		local isOpen = self:IsOpenForEditing(attempt.configID, entryKey) or self:IsTargetQueued(attempt.configID, entryKey)
@@ -940,9 +955,63 @@ function BuildListMixin:RestoreAfterFailedCommit(appliedConfigID, specID, attemp
 		return
 	end
 
+	self:EndRestoreHold()
 	if talentsFrame.LoadSystem:GetSelectionID() ~= appliedConfigID or talentsFrame:HasAnyConfigChanges()
 		or talentsFrame.isConfigReadyToApply or self.editingConfigID then
 		self:ReturnToApplied()
+	end
+	self:QueueRefresh()
+end
+
+-- After a failed change, which build of the attempted loadout to reopen: its entry key,
+-- false for a plain loadout, or nil to just show the applied build (plain edits to the
+-- applied build aren't saved anywhere, so they can't be reopened).
+function BuildListMixin:GetReopenEntry(appliedConfigID, attempt)
+	if not attempt or not C_Traits.GetConfigInfo(attempt.configID) then
+		return nil
+	end
+	local entryKey = NormalizeEntryKey(attempt.configID, attempt.entryKey)
+	if attempt.configID ~= appliedConfigID then
+		return entryKey or false
+	end
+	local record = ns.GetLoadoutRecord(appliedConfigID)
+	if record and entryKey and entryKey ~= record.active and ns.GetEntryString(record, entryKey) then
+		return entryKey
+	end
+	return nil
+end
+
+-- While a failed change is being restored, Blizzard first resets the tree (and the
+-- dropdown) to the previous loadout, then the build that was being applied is reopened.
+-- Keep the panel's "shown" marker on that build and the tree hidden through it, so the
+-- previous build doesn't flash in between.
+local RESTORE_HOLD_MAX_SECONDS = 3
+
+function BuildListMixin:BeginRestoreHold(configID, entryKey)
+	self.restoreShownTarget = { configID = configID, entryKey = entryKey }
+	self.treeHeld = true
+	self:HideTreeUntilSettled()
+	local hold = self.restoreShownTarget
+	C_Timer.After(RESTORE_HOLD_MAX_SECONDS, function()
+		if self.restoreShownTarget == hold then
+			self:EndRestoreHold()
+		end
+	end)
+	self:QueueRefresh()
+end
+
+function BuildListMixin:EndRestoreHold()
+	if not self.restoreShownTarget and not self.treeHeld then
+		return
+	end
+	self.restoreShownTarget = nil
+	if self.treeHeld then
+		self.treeHeld = false
+		-- Let the tree settle and fade in from here.
+		if self.treeFader and self.treeFader:IsShown() then
+			self.treeFadeStart = GetTime()
+			self.treeFadeFramesQuiet = 0
+		end
 	end
 	self:QueueRefresh()
 end
@@ -1099,6 +1168,7 @@ end
 
 -- Double click. Saves the build into its Blizzard loadout and switches to it.
 function BuildListMixin:ApplyTarget(configID, entryKey)
+	self:EndRestoreHold()
 	self:NextActionToken()
 	local talentsFrame = self.talentsFrame
 	if not configID or talentsFrame:IsCommitInProgress() then
