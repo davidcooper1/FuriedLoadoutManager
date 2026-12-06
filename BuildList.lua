@@ -718,6 +718,12 @@ function BuildListMixin:MarkAppliedAndSelected(configID)
 	if talentsFrame.LoadSystem:GetSelectionID() ~= configID then
 		talentsFrame.LoadSystem:SetSelectionID(configID)
 	end
+	-- Applied with nothing pending: clear Blizzard's "ready to apply" flag (set when the
+	-- loadout was opened) so Apply Changes doesn't keep glowing.
+	if not talentsFrame:HasAnyConfigChanges() and talentsFrame.isConfigReadyToApply then
+		talentsFrame.isConfigReadyToApply = false
+		talentsFrame:UpdateConfigButtonsState()
+	end
 	self:QueueRefresh()
 end
 
@@ -861,12 +867,12 @@ function BuildListMixin:CommitOpenedLoadout(configID, attempt)
 		-- The CommitConfig hook records the pending apply (and the build it holds).
 		self.lastLoadTime = GetTime()
 		talentsFrame:ApplyConfig()
-	elseif self.editingEntry then
-		-- Base build / variation whose talents already match what's applied: nothing to
-		-- commit, so save the live talents into the loadout (what Apply Changes does with no
-		-- changes) and record the build as the one it holds.
+	elseif self.editingEntry or talentsFrame.isConfigReadyToApply then
+		-- The build's talents already match what's applied: nothing to commit, so save the
+		-- live talents into the loadout (what Apply Changes does with no changes) and record
+		-- it as applied (and, for a base build / variation, as the one the loadout holds).
 		local record = ns.GetLoadoutRecord(configID)
-		if record then
+		if record and self.editingEntry then
 			record.active = self.editingEntry
 			record.orphan = nil
 		end
