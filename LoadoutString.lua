@@ -177,29 +177,43 @@ end
 
 local MAX_PASSES = 30
 
--- Change only what differs between the live tree and the build: refund nodes it doesn't
--- use (bottom-up, so dependents go first) and buy the ones it's missing (top-down), in
--- repeated passes so gates and point limits sort themselves out. Swapping between
--- variations of one loadout usually touches only a few nodes this way.
--- Returns true when the live tree matches the build exactly.
+-- The hero tree (sub tree) a parsed build picks, if any.
+local function GetBuildSubTreeID(configID, parsed)
+	for _, entry in pairs(parsed.entries) do
+		if entry.nodeType == Enum.TraitNodeType.SubTreeSelection and entry.entryID then
+			local entryInfo = C_Traits.GetEntryInfo(configID, entry.entryID)
+			return entryInfo and entryInfo.subTreeID
+		end
+	end
+	return nil
+end
+
+-- Change only what differs between the live tree and the build, the way a player would by
+-- hand: refund nodes it doesn't use (bottom-up, so dependents go first) and buy the ones
+-- it's missing (top-down), in repeated passes so gates and point limits sort themselves
+-- out. A different hero tree is picked with its selection node first, as the hero talent
+-- dialog does; the other hero tree's talents are left as they are (Blizzard keeps them).
+-- Returns true when the live tree matches the build.
 local function StageByDiff(configID, treeID, parsed)
+	local buildSubTreeID = GetBuildSubTreeID(configID, parsed)
 	local nodes = {}
 	for _, nodeID in ipairs(C_Traits.GetTreeNodes(treeID)) do
 		local nodeInfo = C_Traits.GetNodeInfo(configID, nodeID)
 		if nodeInfo and nodeInfo.ID ~= 0 then
 			local entry = parsed.entries[nodeID]
-			if entry or (nodeInfo.ranksPurchased or 0) > 0 then
-				-- A different hero tree means refunding/rebuilding a whole sub tree; leave that
-				-- to the full reset path.
-				if nodeInfo.type == Enum.TraitNodeType.SubTreeSelection and entry and entry.entryID
-					and nodeInfo.activeEntry and nodeInfo.activeEntry.entryID ~= entry.entryID then
-					return false
-				end
-				table.insert(nodes, { nodeID = nodeID, entry = entry, posX = nodeInfo.posX, posY = nodeInfo.posY })
+			local otherHeroTree = nodeInfo.subTreeID ~= nil and nodeInfo.subTreeID ~= buildSubTreeID
+			if entry or ((nodeInfo.ranksPurchased or 0) > 0 and not otherHeroTree) then
+				table.insert(nodes, { nodeID = nodeID, entry = entry, posX = nodeInfo.posX, posY = nodeInfo.posY,
+					isHeroChoice = nodeInfo.type == Enum.TraitNodeType.SubTreeSelection })
 			end
 		end
 	end
-	table.sort(nodes, SortTopDown)
+	table.sort(nodes, function(a, b)
+		if a.isHeroChoice ~= b.isHeroChoice then
+			return a.isHeroChoice
+		end
+		return SortTopDown(a, b)
+	end)
 
 	for _ = 1, MAX_PASSES do
 		local progress = false
@@ -230,46 +244,20 @@ local function StageByDiff(configID, treeID, parsed)
 	return true
 end
 
--- Reset the tree and buy every node of the build, hero tree choice first, then top to bottom.
-local function StageByReset(configID, treeID, parsed)
-	-- (Can report failure when nothing is purchased; the purchase passes below verify anyway.)
-	C_Traits.ResetTree(configID, treeID)
-
-	local ordered = {}
-	for nodeID, entry in pairs(parsed.entries) do
-		table.insert(ordered, { nodeID = nodeID, entry = entry, posX = entry.posX, posY = entry.posY,
-			isHero = entry.nodeType == Enum.TraitNodeType.SubTreeSelection })
+-- Clear the class and spec talents (Blizzard's Reset button: by currency, so hero talents
+-- aren't reset; committing after C_Traits.ResetTree, which also resets
+-- them, applied but had the server reject part of it: "Unable to learn talent"), then build up from there.
+local function StageByCurrencyReset(configID, treeID, parsed)
+	local currencies = C_Traits.GetTreeCurrencyInfo(configID, treeID, false) or {}
+	for index = 1, math.min(2, #currencies) do
+		C_Traits.ResetTreeByCurrency(configID, treeID, currencies[index].traitCurrencyID)
 	end
-	table.sort(ordered, function(a, b)
-		if a.isHero ~= b.isHero then
-			return a.isHero
-		end
-		return SortTopDown(a, b)
-	end)
-
-	local remaining = #ordered
-	for _ = 1, MAX_PASSES do
-		local progress = false
-		for _, node in ipairs(ordered) do
-			if not node.done then
-				if TryPurchase(configID, node.nodeID, node.entry) then
-					progress = true
-				end
-				if IsEntryDone(C_Traits.GetNodeInfo(configID, node.nodeID), node.entry) then
-					node.done = true
-					remaining = remaining - 1
-				end
-			end
-		end
-		if remaining == 0 or not progress then
-			break
-		end
-	end
-	return remaining == 0
+	return StageByDiff(configID, treeID, parsed)
 end
 
 -- Stage a talent string onto the live (active) config as pending changes.
--- Tries the minimal diff from what the tree shows now; falls back to reset + rebuild.
+-- Tries the minimal diff from what the tree shows now; falls back to resetting the class
+-- and spec talents and rebuilding.
 -- Returns true, or false and an error message (the caller should roll back).
 function ns.StageLoadoutString(io, importString)
 	local parsed, parseError = ns.ParseLoadoutString(io, importString)
@@ -289,7 +277,7 @@ function ns.StageLoadoutString(io, importString)
 		ns.Debug("staged by diff")
 		return true
 	end
-	if StageByReset(configID, parsed.treeID, parsed) then
+	if StageByCurrencyReset(configID, parsed.treeID, parsed) then
 		ns.Debug("staged by reset")
 		return true
 	end

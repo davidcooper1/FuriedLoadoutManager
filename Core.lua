@@ -239,7 +239,7 @@ local function InstallDebugHooks()
 		"ImportLoadout", "DeleteConfig" }) do
 		Hook(C_ClassTalents, "C_ClassTalents", name)
 	end
-	for _, name in ipairs({ "CommitConfig", "RollbackConfig", "ResetTree", "PurchaseRank", "RefundRank",
+	for _, name in ipairs({ "CommitConfig", "RollbackConfig", "ResetTree", "ResetTreeByCurrency", "PurchaseRank", "RefundRank",
 		"SetSelection" }) do
 		Hook(C_Traits, "C_Traits", name)
 	end

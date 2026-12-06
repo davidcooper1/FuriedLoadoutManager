@@ -1150,6 +1150,19 @@ function BuildListMixin:RestoreLoadSystemSelection()
 	self:QueueRefresh()
 end
 
+-- Whether a loadout's saved talents are this build of it (its base build or a variation).
+function BuildListMixin:LoadoutHoldsEntry(configID, entryKey)
+	local record = ns.GetLoadoutRecord(configID)
+	local entryString = ns.GetEntryString(record, entryKey)
+	local saved = ns.GetSavedLoadoutString(configID)
+	if not entryString or not saved then
+		return false
+	end
+	local io = self.talentsFrame
+	local entryFingerprint = ns.FingerprintLoadoutString(io, entryString)
+	return entryFingerprint ~= nil and entryFingerprint == ns.FingerprintLoadoutString(io, saved)
+end
+
 -- Apply a Blizzard loadout exactly as picking it in the dropdown does: LoadConfig with
 -- autoApply, which has the server load the saved loadout itself. Replaces anything staged.
 function BuildListMixin:LoadAndApplyLoadout(configID)
@@ -1206,9 +1219,11 @@ function BuildListMixin:CommitOpenedLoadout(configID, attempt)
 		return
 	end
 
-	-- A plain loadout opened without edits: apply it the dropdown's way, so the server
+	-- A loadout opened without edits, holding the build to apply (a plain loadout, or the
+	-- build of its own that it currently holds): apply it the dropdown's way, so the server
 	-- loads the saved loadout rather than taking the staged copy as edits.
-	if not self.editingEntry and not self.editsMade and not self:IsAppliedLoadout(configID) then
+	if not self.editsMade and not self:IsAppliedLoadout(configID)
+		and (not self.editingEntry or self:LoadoutHoldsEntry(configID, self.editingEntry)) then
 		self:LoadAndApplyLoadout(configID)
 		return
 	end
