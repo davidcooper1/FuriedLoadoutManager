@@ -142,6 +142,15 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 		-- Instant changes have no cast and can't be cancelled; Blizzard's result counts there.
 		if self.talentCastGUID or self.commitCastResult then
 			ns.Debug("ignoring Blizzard commit result", reason, "cast:", self.commitCastResult or "running")
+			-- The cast succeeded and the server has now finished the change: safe to record
+			-- the loadout as applied (see OnTalentCastEvent).
+			if self.commitCastResult == "succeeded" and self.pendingApplyConfigID then
+				RunNextFrame(function()
+					if self.pendingApplyConfigID then
+						self:FinishPendingApply()
+					end
+				end)
+			end
 			return
 		end
 		if reason == TalentFrameBaseMixin.CommitUpdateReasons.CommitSucceeded then
@@ -753,8 +762,18 @@ function BuildListMixin:OnTalentCastEvent(event, castGUID, spellID)
 		ns.Debug("talent cast succeeded", castGUID)
 		self.talentCastGUID = nil
 		self.commitCastResult = "succeeded"
-		if self.pendingApplyConfigID then
-			self:FinishPendingApply()
+		-- Don't record the loadout as applied yet: the cast ends before the server finishes
+		-- the change, and updating the last selected loadout in that window makes the server
+		-- reject part of it ("Unable to learn talent", CONFIG_COMMIT_FAILED). Wait for
+		-- Blizzard's commit to end (hook above), with a fallback.
+		local pendingConfigID = self.pendingApplyConfigID
+		if pendingConfigID then
+			C_Timer.After(CAST_SUCCESS_FALLBACK_SECONDS, function()
+				if self.pendingApplyConfigID == pendingConfigID and not self.talentsFrame:IsCommitInProgress() then
+					ns.Debug("cast succeeded; finishing after fallback wait")
+					self:FinishPendingApply()
+				end
+			end)
 		end
 	elseif event == "UNIT_SPELLCAST_INTERRUPTED" or event == "UNIT_SPELLCAST_FAILED"
 		or event == "UNIT_SPELLCAST_FAILED_QUIET" then
@@ -765,6 +784,9 @@ function BuildListMixin:OnTalentCastEvent(event, castGUID, spellID)
 	end
 end
 
+-- After the talent cast succeeds, how long to wait for Blizzard's commit to end before
+-- recording the loadout as applied anyway.
+local CAST_SUCCESS_FALLBACK_SECONDS = 1.5
 local RESTORE_POLL_SECONDS = 0.05
 local RESTORE_MAX_WAIT_SECONDS = 3
 local RESTORE_VERIFY_SECONDS = 0.5

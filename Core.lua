@@ -187,6 +187,52 @@ function ns.Debug(...)
 	print(("|cff8888ffFLM %.2f:|r %s"):format(GetTime(), table.concat(parts, " ")))
 end
 
+-- With debug on, log every talent-changing API call (from any code, with its caller),
+-- CONFIG_COMMIT_FAILED and UI error messages, to trace what triggers a talent error.
+local debugHooksInstalled = false
+local function InstallDebugHooks()
+	if debugHooksInstalled then
+		return
+	end
+	debugHooksInstalled = true
+	local function Caller()
+		local stack = debugstack(3, 1, 0) or ""
+		return (stack:match("AddOns[/\\]([^:]+:%d+)") or stack:gsub("\n.*", ""))
+	end
+	local function Hook(apiTable, tableName, functionName)
+		if apiTable and apiTable[functionName] then
+			hooksecurefunc(apiTable, functionName, function(...)
+				local args = {}
+				for index = 1, select("#", ...) do
+					table.insert(args, tostring((select(index, ...))))
+				end
+				ns.Debug(tableName .. "." .. functionName .. "(" .. table.concat(args, ", ") .. ")", "<-", Caller())
+			end)
+		end
+	end
+	for _, name in ipairs({ "LoadConfig", "CommitConfig", "SaveConfig", "UpdateLastSelectedSavedConfigID",
+		"ImportLoadout", "DeleteConfig" }) do
+		Hook(C_ClassTalents, "C_ClassTalents", name)
+	end
+	for _, name in ipairs({ "CommitConfig", "RollbackConfig", "ResetTree", "PurchaseRank", "RefundRank",
+		"SetSelection" }) do
+		Hook(C_Traits, "C_Traits", name)
+	end
+	local watcher = CreateFrame("Frame")
+	watcher:RegisterEvent("CONFIG_COMMIT_FAILED")
+	watcher:RegisterEvent("UI_ERROR_MESSAGE")
+	watcher:RegisterEvent("TRAIT_CONFIG_UPDATED")
+	watcher:SetScript("OnEvent", function(_, event, ...)
+		ns.Debug("event", event, ...)
+	end)
+end
+
+function ns.EnableDebugHooksIfNeeded()
+	if ns.db and ns.db.debug then
+		InstallDebugHooks()
+	end
+end
+
 SLASH_FURIEDLOADOUTMANAGER1 = "/flm"
 SlashCmdList.FURIEDLOADOUTMANAGER = function(input)
 	local command = strtrim(input or ""):lower()
@@ -195,6 +241,7 @@ SlashCmdList.FURIEDLOADOUTMANAGER = function(input)
 			return
 		end
 		ns.db.debug = not ns.db.debug
+		ns.EnableDebugHooksIfNeeded()
 		ns.Print("debug output " .. (ns.db.debug and "on" or "off") .. ".")
 	else
 		ns.Print("commands: /flm debug (toggle talent-change debug output)")
@@ -206,6 +253,7 @@ loader:RegisterEvent("ADDON_LOADED")
 loader:SetScript("OnEvent", function(self, event, name)
 	if name == addonName then
 		InitDB()
+		ns.EnableDebugHooksIfNeeded()
 		self:UnregisterEvent("ADDON_LOADED")
 	end
 end)
