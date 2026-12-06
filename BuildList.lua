@@ -65,7 +65,10 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 
 	local scrollBox = CreateFrame("Frame", nil, self, "WowScrollBoxList")
 	scrollBox:SetPoint("TOPLEFT", divider, "BOTTOMLEFT", -4, -4)
-	scrollBox:SetPoint("BOTTOMRIGHT", self, "BOTTOMRIGHT", -14, 6)
+	-- Room on the right for the scroll bar. MinimalScrollBar is 8 wide but its arrow buttons
+	-- are 17 wide and centered on it, so they overhang 4.5px each side; this keeps them clear
+	-- of the 1px divider on the panel's right edge.
+	scrollBox:SetPoint("BOTTOMRIGHT", self, "BOTTOMRIGHT", -18, 6)
 	self.ScrollBox = scrollBox
 
 	local scrollBar = CreateFrame("EventFrame", nil, self, "MinimalScrollBar")
