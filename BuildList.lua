@@ -1337,6 +1337,7 @@ local function Row_ShowTooltip(row)
 	else
 		GameTooltip_AddInstructionLine(GameTooltip, "Click to view and edit. Double-click to apply.")
 	end
+	GameTooltip_AddInstructionLine(GameTooltip, "Shift-click to link in chat.")
 	GameTooltip:Show()
 end
 
@@ -1446,7 +1447,15 @@ end
 -- rather than with OnDoubleClick: opening a build rebuilds the tree and list, and the
 -- engine's double-click only fires if both clicks hit the exact same frame.
 function BuildListMixin:OnRowClicked(data)
-	if not data or data.isHeader or self:IsChangingTalents() then
+	if not data or data.isHeader then
+		return
+	end
+	-- Shift-click: link the build in chat (allowed even while talents are changing).
+	if IsShiftKeyDown() then
+		self:LinkTarget(data)
+		return
+	end
+	if self:IsChangingTalents() then
 		return
 	end
 	local key = TargetKey(data.configID, data.entryKey)
@@ -1462,6 +1471,48 @@ function BuildListMixin:OnRowClicked(data)
 		self.lastClickKey = key
 		self.lastClickTime = now
 		self:EditTarget(data.configID, data.entryKey)
+	end
+end
+
+-- Complete talent string for a build, suitable for sharing.
+function BuildListMixin:GetShareableString(configID, entryKey)
+	local talentsFrame = self.talentsFrame
+	entryKey = NormalizeEntryKey(configID, entryKey)
+	-- The applied build with nothing staged: the live tree is exactly it, free nodes included.
+	if self:IsAppliedTarget(configID, entryKey) and not talentsFrame:HasAnyConfigChanges()
+		and not talentsFrame:IsInspecting() then
+		local ok, liveString = pcall(talentsFrame.GetLoadoutExportString, talentsFrame)
+		if ok and liveString and liveString ~= "" then
+			return liveString
+		end
+	end
+	local importString
+	if entryKey then
+		importString = ns.GetEntryString(ns.GetLoadoutRecord(configID), entryKey)
+	else
+		importString = ns.GetSavedLoadoutString(configID)
+	end
+	-- Saved strings lack free nodes; add them back so the link shows the whole build.
+	return importString and ns.AddGrantedNodes(talentsFrame, importString)
+end
+
+-- Same link Blizzard's "Link to Chat" makes (ClassTalentsFrameMixin:GenerateChatLink),
+-- named after the build.
+function BuildListMixin:LinkTarget(data)
+	local importString = self:GetShareableString(data.configID, data.entryKey)
+	if not importString then
+		UIErrorsFrame:AddExternalErrorMessage("Furied Loadout Manager: couldn't read that build's talents.")
+		return
+	end
+	local specName = PlayerUtil.GetSpecName()
+	local className = PlayerUtil.GetClassName()
+	local buildName = data.text ~= "" and data.text or UNKNOWN
+	local linkDisplayText = ("[%s: %s]"):format(TALENT_BUILD_CHAT_LINK_TEXT:format(specName, className), buildName)
+	local linkText = LinkUtil.FormatLink(LinkTypes.TalentBuild, linkDisplayText,
+		PlayerUtil.GetCurrentSpecID(), UnitLevel("player"), importString)
+	local chatLink = PlayerUtil.GetClassColor():WrapTextInColorCode(linkText)
+	if not ChatFrameUtil.InsertLink(chatLink) then
+		ChatFrameUtil.OpenChat(chatLink)
 	end
 end
 

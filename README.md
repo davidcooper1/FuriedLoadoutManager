@@ -2,12 +2,13 @@
 
 A retail World of Warcraft addon for storing more talent builds than the default client allows.
 
-## Current state (v0.6.7)
+## Current state (v0.6.8)
 
 - Adds a scrollable **Talent Builds** panel on the left of the Talents tab. While that tab is showing, the window is widened by the panel's width and the tree is shifted right, so the panel never covers talent nodes. Other tabs and inspect use Blizzard's normal layout.
 - Lists the current spec's Blizzard loadouts. The applied build has a gold bar; the build the tree is currently showing has a tinted background.
 - **Click** a build to open it in the normal, editable tree without applying it (no prompt unless you've made edits). **Apply Changes** saves your edits into it and switches to it. (WoW can only save a loadout by applying it.) Click the applied build to go back to it.
 - **Double-click** a build to save and switch to it.
+- **Shift-click** a build or variation to link it in chat (the same talent build link Blizzard's "Link to Chat" makes, named after the build).
 - Builds can't be clicked while talents are being changed. Loads are spaced out to avoid "You can't do that right now", and the tree fades in after a swap to hide Blizzard's rebuild flicker.
 
 ### Variations
@@ -27,6 +28,6 @@ Copy this folder into `World of Warcraft\_retail_\Interface\AddOns\FuriedLoadout
 - `FuriedLoadoutManager.toc`: addon manifest
 - `Core.lua`: saved variables (per character) and variation records
 - `Media/`: the rename (pencil) icon, gold and grey, drawn to match Blizzard's CommonIcons glyphs (regenerate with `tools/make_rename_icon.py Media`)
-- `LoadoutString.lua`: talent string parsing, comparison, and staging a build onto the live tree
+- `LoadoutString.lua`: talent string parsing, comparison, staging a build onto the live tree, and adding free (granted) nodes back for sharing
 - `BuildList.xml`: row template
 - `BuildList.lua`: the scrollable panel attached to `PlayerSpellsFrame.TalentsFrame`
