@@ -844,6 +844,9 @@ end
 -- Matching the GUID ignores "failed" events from other attempts (e.g. a second change
 -- started while one is casting), which don't stop the cast that's running.
 function BuildListMixin:OnTalentCastEvent(event, castGUID, spellID)
+	if ns.headlessApply then
+		return -- a change applied through the API with the window closed tracks itself
+	end
 	if event == "UNIT_SPELLCAST_START" then
 		self.lastCastStart = { castGUID = castGUID, spellID = spellID, time = GetTime() }
 		local startedWithCommit = self.talentsFrame:IsCommitInProgress()
@@ -930,6 +933,9 @@ function BuildListMixin:OnCommitFailed()
 	self.restoringFailedCommit = true
 	self.lastLoadTime = GetTime() - (MIN_LOAD_INTERVAL - RESTORE_LOAD_SPACING)
 	ns.Debug("commit failed; restoring", appliedConfigID, attempt and attempt.configID, attempt and attempt.entryKey)
+	if attempt then
+		ns.FireCallback("BuildApplyFailed", attempt.configID, ns.ToVariationID(attempt.entryKey), "cancelled")
+	end
 	local reopenEntry
 	if appliedConfigID and specID == self:GetSpecID() then
 		reopenEntry = self:GetReopenEntry(appliedConfigID, attempt)
@@ -1290,6 +1296,8 @@ function BuildListMixin:FinishPendingApply()
 	end
 
 	self:MarkAppliedAndSelected(configID)
+	local record = ns.GetLoadoutRecord(configID)
+	ns.FireCallback("BuildApplied", configID, ns.ToVariationID(record and record.active))
 
 	local token = self.actionToken
 	for _, delay in ipairs(VERIFY_DELAYS) do
@@ -2243,7 +2251,7 @@ function ns.AttachBuildList()
 		return
 	end
 
-	local panel = CreateFrame("Frame", "FuriedLoadoutManagerBuildList", PlayerSpellsFrame)
+	local panel = CreateFrame("Frame", nil, PlayerSpellsFrame)
 	panel:Hide()
 	Mixin(panel, BuildListMixin)
 	panel:Init(PlayerSpellsFrame, talentsFrame)

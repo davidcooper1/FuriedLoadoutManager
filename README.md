@@ -2,7 +2,7 @@
 
 A retail World of Warcraft addon for storing more talent builds than the default client allows.
 
-## Current state (v0.6.23)
+## Current state (v0.7.0)
 
 - Adds a scrollable **Talent Builds** panel on the left of the Talents tab. While that tab is showing, the window is widened by the panel's width and the tree is shifted right, so the panel never covers talent nodes. Other tabs and inspect use Blizzard's normal layout.
 - Lists the current spec's Blizzard loadouts. The applied build has a gold bar; the build the tree is currently showing has a tinted background.
@@ -18,6 +18,38 @@ A retail World of Warcraft addon for storing more talent builds than the default
 - The first variation also stores the parent's own talents as a hidden **base** build. Selecting the parent loads the base build, and the parent is shown as applied only when the base build is what it holds.
 - The addon tracks which build each loadout holds. If a loadout's saved talents change outside the panel (Apply Changes after editing, Blizzard's dropdown, or while the addon was disabled), it matches them to one of its builds, or, if none match, saves them into the build that was active (with a chat notice for changes found at login).
 - **Gear** on a loadout opens Blizzard's loadout settings. Variations have **rename** (pencil) and **delete** (trash) buttons instead. Only the variation applied to your character can't be deleted. Deleting one that's open drops back to the applied build; deleting one an unapplied loadout still holds leaves that loadout holding unnamed talents (never saved over its base build) until you apply one of its builds from the panel. Deleting a Blizzard loadout removes its variations.
+
+## API
+
+Other addons can list and apply builds through one global, the read-only table `FuriedLoadoutManagerAPI` (the addon's only other globals are its saved variables and its slash command). Add `## OptionalDeps: FuriedLoadoutManager` to your TOC, and check `FuriedLoadoutManagerAPI.version` (currently `1`).
+
+A build is a Blizzard loadout's `configID` plus, for a variation, its `variationID` (`nil` means the loadout's own build).
+
+| Function | Returns |
+| --- | --- |
+| `GetBuilds([specID])` | Array of builds for a spec (default: current), in panel order. Each is a new table: `configID`, `variationID`, `name`, `parentName` (variations), `isVariation`, `isApplied`, `specID`. |
+| `GetAppliedBuild([specID])` | `configID, variationID, isKnown`. `configID` is nil on Blizzard's Default Loadout; `isKnown` is false if the applied loadout's talents were edited and match none of its builds. |
+| `FindBuild(name, [specID])` | `configID, variationID` for a build name (case-insensitive); a variation can also be given as `"Loadout/Variation"`. |
+| `CanApplyBuild(configID, [variationID])` | `ok, reason`. Current spec only; not in combat or during another talent change. |
+| `ApplyBuild(configID, [variationID])` | `true` once the change has started (or nothing needed changing), else `false, reason`. With the talent window open this is the same as double-clicking the build; with it closed the addon applies it directly. |
+| `IsChangingTalents()` | `true` while any talent change is in progress. |
+| `RegisterCallback(event, func, [owner])` / `UnregisterCallback(event, owner)` | Events: `BuildApplied (event, configID, variationID)` and `BuildApplyFailed (event, configID, variationID, reason)`. `owner` is any key (e.g. your addon table); it defaults to `func`. |
+
+`ApplyBuild` starts the talent-change cast, which can still be cancelled; use the callbacks for the outcome.
+
+```lua
+local FLM = FuriedLoadoutManagerAPI
+if FLM then
+    local configID, variationID = FLM.FindBuild("Raid/Council")
+    if configID then
+        local ok, reason = FLM.ApplyBuild(configID, variationID)
+        if not ok then print(reason) end
+    end
+    FLM.RegisterCallback("BuildApplied", function(_, configID, variationID)
+        print("Applied", configID, variationID)
+    end, MyAddon)
+end
+```
 
 ## Commands
 
@@ -36,3 +68,4 @@ Copy this folder into `World of Warcraft\_retail_\Interface\AddOns\FuriedLoadout
 - `LoadoutString.lua`: talent string parsing, comparison, staging a build onto the live tree, and adding free (granted) nodes back for sharing
 - `BuildList.xml`: row template
 - `BuildList.lua`: the scrollable panel attached to `PlayerSpellsFrame.TalentsFrame`
+- `API.lua`: the public API (`FuriedLoadoutManagerAPI`)
