@@ -120,19 +120,27 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 		self:QueueRefresh()
 		self.reconcileBlockedUntil = GetTime() + RECONCILE_SETTLE_SECONDS
 		C_Timer.After(RECONCILE_SETTLE_SECONDS + 0.1, function() self:QueueRefresh() end)
+		ns.Debug("SetCommitStarted", configID, reason)
 		if configID ~= nil then
 			-- Talent changes made through the UI from here on are expected; see ReconcileRecord.
 			self.sawCommitThisSession = true
 			self:CaptureCommitAttempt()
+			if reason ~= TalentFrameBaseMixin.CommitUpdateReasons.InstantCommit then
+				self:OnCommitCastExpected()
+			end
 			return
 		end
 		if reason == TalentFrameBaseMixin.CommitUpdateReasons.InstantCommit then
 			self:UpdateConfirmedApplied()
 		end
+		-- While the talent-change cast is running, only its own result counts: Blizzard can
+		-- report success for a cancelled cast, and its 6s backup timer reports failure for a
+		-- cast that's still going. Instant changes have no cast and can't be cancelled.
+		if self.talentCastGUID then
+			return
+		end
 		if reason == TalentFrameBaseMixin.CommitUpdateReasons.CommitSucceeded then
-			-- With a talent-change cast, only the cast's own result counts (a cancelled cast
-			-- can still end up here); instant changes have no cast and can't be cancelled.
-			if self.pendingApplyConfigID and not self.talentCastActive then
+			if self.pendingApplyConfigID then
 				self:FinishPendingApply()
 			end
 		elseif reason == TalentFrameBaseMixin.CommitUpdateReasons.CommitFailed then
@@ -149,8 +157,8 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 	castWatcher:RegisterUnitEvent("UNIT_SPELLCAST_FAILED", "player")
 	castWatcher:RegisterUnitEvent("UNIT_SPELLCAST_FAILED_QUIET", "player")
 	castWatcher:RegisterUnitEvent("UNIT_SPELLCAST_STOP", "player")
-	castWatcher:SetScript("OnEvent", function(_, event, ...)
-		self:OnTalentCastEvent(event, select(3, ...))
+	castWatcher:SetScript("OnEvent", function(_, event, _, castGUID, spellID)
+		self:OnTalentCastEvent(event, castGUID, spellID)
 	end)
 	hooksecurefunc(playerSpellsFrame, "UpdateSize", function() self:UpdateLayout() end)
 	EventRegistry:RegisterCallback("TalentFrameBase.ButtonsUpdated", self.OnTreeRebuilt, self)
@@ -705,30 +713,57 @@ local TALENT_CHANGE_SPELL_ID = Constants.TraitConsts.COMMIT_COMBAT_TRAIT_CONFIG_
 
 -- Talent-change cast results decide whether a change into a loadout opened here applied:
 -- succeeded -> applied; interrupted/failed (e.g. moving) -> restore the applied build.
-function BuildListMixin:OnTalentCastEvent(event, spellID)
-	if spellID ~= TALENT_CHANGE_SPELL_ID then
+-- A talent change with a cast just started. Its cast usually starts right after this; if
+-- one started a moment before, adopt it.
+function BuildListMixin:OnCommitCastExpected()
+	self.commitStartTime = GetTime()
+	local last = self.lastCastStart
+	if not self.talentCastGUID and last and GetTime() - last.time < 0.5 then
+		self.talentCastGUID = last.castGUID
+		ns.Debug("adopted cast", last.castGUID, last.spellID)
+	end
+end
+
+-- Track the talent-change cast by its cast GUID: the cast Blizzard's talent-change spell
+-- starts, or any cast starting together with a talent change. Its result decides whether
+-- the change applied: succeeded -> applied; interrupted/failed (e.g. moving) -> restore.
+-- Matching the GUID ignores "failed" events from other attempts (e.g. a second change
+-- started while one is casting), which don't stop the cast that's running.
+function BuildListMixin:OnTalentCastEvent(event, castGUID, spellID)
+	if event == "UNIT_SPELLCAST_START" then
+		self.lastCastStart = { castGUID = castGUID, spellID = spellID, time = GetTime() }
+		local startedWithCommit = self.talentsFrame:IsCommitInProgress()
+			and self.commitStartTime and GetTime() - self.commitStartTime < 1
+		if spellID == TALENT_CHANGE_SPELL_ID or (startedWithCommit and not self.talentCastGUID) then
+			self.talentCastGUID = castGUID
+			ns.Debug("talent cast started", castGUID, spellID)
+		end
 		return
 	end
-	if event == "UNIT_SPELLCAST_START" then
-		self.talentCastActive = true
-	elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
-		self.talentCastActive = false
+
+	if not castGUID or castGUID ~= self.talentCastGUID then
+		return
+	end
+	if event == "UNIT_SPELLCAST_SUCCEEDED" then
+		ns.Debug("talent cast succeeded", castGUID)
+		self.talentCastGUID = nil
 		if self.pendingApplyConfigID then
 			self:FinishPendingApply()
 		end
 	elseif event == "UNIT_SPELLCAST_INTERRUPTED" or event == "UNIT_SPELLCAST_FAILED"
 		or event == "UNIT_SPELLCAST_FAILED_QUIET" then
-		local wasActive = self.talentCastActive
-		self.talentCastActive = false
-		if self.pendingApplyConfigID or wasActive then
-			self:OnCommitFailed()
-		end
-	elseif event == "UNIT_SPELLCAST_STOP" then
-		self.talentCastActive = false
+		ns.Debug("talent cast", event, castGUID)
+		self.talentCastGUID = nil
+		self:OnCommitFailed()
 	end
 end
 
-local FAILED_COMMIT_RESTORE_DELAYS = { 0.1, 0.6 }
+local RESTORE_POLL_SECONDS = 0.05
+local RESTORE_MAX_WAIT_SECONDS = 3
+local RESTORE_VERIFY_SECONDS = 0.5
+-- Blizzard reloads the last loadout when a change fails; space our reload after it, but
+-- only briefly (failed loads are retried).
+local RESTORE_LOAD_SPACING = 0.25
 
 -- The build a starting talent change is applying (loadout + which of its builds), so a
 -- cancelled change can leave it open in the tree.
@@ -774,17 +809,38 @@ function BuildListMixin:OnCommitFailed()
 	self.commitAttempt = nil
 	local token = self:NextActionToken()
 	self.restoringFailedCommit = true
-	for index, delay in ipairs(FAILED_COMMIT_RESTORE_DELAYS) do
-		C_Timer.After(delay, function()
-			if index == #FAILED_COMMIT_RESTORE_DELAYS then
+	self.lastLoadTime = GetTime() - (MIN_LOAD_INTERVAL - RESTORE_LOAD_SPACING)
+	ns.Debug("commit failed; restoring", appliedConfigID, attempt and attempt.configID, attempt and attempt.entryKey)
+
+	-- Restore as soon as Blizzard has finished its own failure handling (its commit state
+	-- clears), then check once more shortly after.
+	local started = GetTime()
+	local ticker
+	ticker = C_Timer.NewTicker(RESTORE_POLL_SECONDS, function()
+		if self.actionToken ~= token then
+			ticker:Cancel()
+			self.restoringFailedCommit = false
+			return
+		end
+		if self.talentsFrame:IsCommitInProgress() and GetTime() - started < RESTORE_MAX_WAIT_SECONDS then
+			return
+		end
+		ticker:Cancel()
+		RunNextFrame(function()
+			if self.actionToken ~= token then
 				self.restoringFailedCommit = false
-			end
-			if self.actionToken ~= token or self.talentsFrame:IsCommitInProgress() then
 				return
 			end
-			self:RestoreAfterFailedCommit(appliedConfigID, specID, attempt, index == 1)
+			self:RestoreAfterFailedCommit(appliedConfigID, specID, attempt, true)
+			local verifyToken = self.actionToken
+			C_Timer.After(RESTORE_VERIFY_SECONDS, function()
+				self.restoringFailedCommit = false
+				if self.actionToken == verifyToken and not self.talentsFrame:IsCommitInProgress() then
+					self:RestoreAfterFailedCommit(appliedConfigID, specID, attempt, false)
+				end
+			end)
 		end)
-	end
+	end)
 	self:QueueRefresh()
 end
 
@@ -841,13 +897,13 @@ function BuildListMixin:SetPendingApply(configID)
 		local talentsFrame = self.talentsFrame
 		local elapsed = GetTime() - self.pendingApplyTime
 		-- Hard cap in case a cast event was missed (e.g. a reload mid-cast).
-		local running = talentsFrame:IsCommitInProgress() or self.talentCastActive
+		local running = talentsFrame:IsCommitInProgress() or self.talentCastGUID ~= nil
 		if running and elapsed <= PENDING_APPLY_SECONDS * 2 then
 			return
 		end
 		if elapsed > PENDING_APPLY_SECONDS then
 			ticker:Cancel()
-			self.talentCastActive = false
+			self.talentCastGUID = nil
 			self:OnCommitFailed()
 		end
 	end)

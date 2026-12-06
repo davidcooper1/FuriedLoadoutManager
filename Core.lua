@@ -175,6 +175,32 @@ function ns.Print(message)
 	print("|cffffd100Furied Loadout Manager:|r " .. message)
 end
 
+-- Debug output for talent-change tracking. Toggle with /flm debug (saved).
+function ns.Debug(...)
+	if not (ns.db and ns.db.debug) then
+		return
+	end
+	local parts = {}
+	for index = 1, select("#", ...) do
+		table.insert(parts, tostring((select(index, ...))))
+	end
+	print(("|cff8888ffFLM %.2f:|r %s"):format(GetTime(), table.concat(parts, " ")))
+end
+
+SLASH_FURIEDLOADOUTMANAGER1 = "/flm"
+SlashCmdList.FURIEDLOADOUTMANAGER = function(input)
+	local command = strtrim(input or ""):lower()
+	if command == "debug" then
+		if not ns.db then
+			return
+		end
+		ns.db.debug = not ns.db.debug
+		ns.Print("debug output " .. (ns.db.debug and "on" or "off") .. ".")
+	else
+		ns.Print("commands: /flm debug (toggle talent-change debug output)")
+	end
+end
+
 local loader = CreateFrame("Frame")
 loader:RegisterEvent("ADDON_LOADED")
 loader:SetScript("OnEvent", function(self, event, name)
