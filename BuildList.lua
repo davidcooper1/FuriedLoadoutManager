@@ -271,7 +271,43 @@ function BuildListMixin:ShowTreeNow()
 	self:SetTreeAlpha(1)
 end
 
-function BuildListMixin:OnEvent()
+function BuildListMixin:OnEvent(event, ...)
+	if event == "TRAIT_CONFIG_DELETED" then
+		local configID = ...
+		-- A Blizzard loadout open here (or about to be) was deleted: go back to the applied build.
+		if configID and (configID == self.editingConfigID
+			or (self.queuedLoadFunc and configID == self.queuedConfigID)) then
+			self:ReturnToApplied()
+		end
+	end
+	self:QueueRefresh()
+end
+
+-- Drop whatever is open here (queued loads, staged changes) and show the applied build.
+function BuildListMixin:ReturnToApplied()
+	local talentsFrame = self.talentsFrame
+	self:CancelQueuedLoad()
+	self.applyAfterLoadKey = nil
+	self.editingConfigID = nil
+	self.editingEntry = nil
+	self.editsMade = false
+	if talentsFrame:IsCommitInProgress() then
+		self:QueueRefresh()
+		return
+	end
+	if talentsFrame:HasAnyConfigChanges() then
+		self:HideTreeUntilSettled()
+		talentsFrame:RollbackConfig()
+	end
+	-- See EditTarget: rolling back doesn't clear Blizzard's "ready to apply" flag.
+	talentsFrame.isConfigReadyToApply = false
+	local appliedConfigID = ns.GetActiveConfigID(self:GetSpecID())
+	if appliedConfigID then
+		talentsFrame.LoadSystem:SetSelectionID(appliedConfigID)
+	else
+		talentsFrame.LoadSystem:ClearSelection()
+	end
+	talentsFrame:UpdateConfigButtonsState()
 	self:QueueRefresh()
 end
 
@@ -618,8 +654,9 @@ function BuildListMixin:OnOpenedLoadoutCommitting(configID)
 	self:SetPendingApply(configID)
 	local record = ns.GetLoadoutRecord(configID)
 	if record and self.editingEntry then
-		self.pendingActiveRestore = { configID = configID, previous = record.active }
+		self.pendingActiveRestore = { configID = configID, previous = record.active, orphan = record.orphan }
 		record.active = self.editingEntry
+		record.orphan = nil
 	end
 end
 
@@ -631,6 +668,7 @@ function BuildListMixin:OnCommitFailed()
 		local record = ns.GetLoadoutRecord(restore.configID)
 		if record then
 			record.active = restore.previous
+			record.orphan = restore.orphan
 		end
 	end
 	self:QueueRefresh()
@@ -830,6 +868,7 @@ function BuildListMixin:CommitOpenedLoadout(configID, attempt)
 		local record = ns.GetLoadoutRecord(configID)
 		if record then
 			record.active = self.editingEntry
+			record.orphan = nil
 		end
 		self.lastLoadTime = GetTime()
 		talentsFrame:ApplyConfig()
@@ -864,22 +903,33 @@ function BuildListMixin:ReconcileRecord(configID, record, loadoutName)
 		return
 	end
 
-	if record.active ~= "base" and not ns.GetVariation(record, record.active) then
-		record.active = "base"
+	-- The build recorded as held no longer exists: treat the contents as unnamed.
+	if record.active ~= nil and record.active ~= "base" and not ns.GetVariation(record, record.active) then
+		record.active = nil
 	end
-	if ns.FingerprintLoadoutString(io, ns.GetEntryString(record, record.active)) == currentFingerprint then
+	if record.active ~= nil
+		and ns.FingerprintLoadoutString(io, ns.GetEntryString(record, record.active)) == currentFingerprint then
 		return
 	end
 
 	if ns.FingerprintLoadoutString(io, record.base) == currentFingerprint then
 		record.active = "base"
+		record.orphan = nil
 		return
 	end
 	for _, variation in ipairs(record.variations) do
 		if ns.FingerprintLoadoutString(io, variation.importString) == currentFingerprint then
 			record.active = variation.id
+			record.orphan = nil
 			return
 		end
+	end
+
+	-- Holding unnamed talents (e.g. a deleted variation's): keep tracking them without
+	-- saving them over any build. Picking one of its builds in the panel restores a name.
+	if record.active == nil then
+		record.orphan = currentFingerprint
+		return
 	end
 
 	local entryName = ns.GetEntryName(record, record.active, loadoutName) or loadoutName
@@ -917,6 +967,10 @@ function BuildListMixin:ReconcileRecords(specID, loadouts)
 			else
 				record.name = names[configID]
 				self:ReconcileRecord(configID, record, names[configID])
+				-- No variations left and back on its base build: nothing more to track.
+				if #record.variations == 0 and record.active == "base" then
+					char.loadouts[configID] = nil
+				end
 			end
 		end
 	end
@@ -1168,19 +1222,41 @@ function BuildListMixin:DeleteVariation(data)
 	if not variation then
 		return
 	end
-	-- The Blizzard loadout holds this variation's talents, so deleting it would leave the
-	-- loadout holding a build the addon can't name. Switch it to another build first.
-	if record.active == variation.id or self:IsOpenForEditing(configID, variation.id)
-		or self:IsTargetQueued(configID, variation.id) then
+	-- Only the build actually applied to the character can't be deleted.
+	local function IsApplied()
+		return self:IsAppliedTarget(configID, variation.id)
+	end
+	local function ShowAppliedError()
 		UIErrorsFrame:AddExternalErrorMessage(string.format(
-			"'%s' is in use. Switch '%s' to another build before deleting it.", variation.name, data.parentName))
+			"'%s' is applied. Switch to another build before deleting it.", variation.name))
+	end
+	if IsApplied() then
+		ShowAppliedError()
 		return
 	end
 	StaticPopup_Show("FURIED_LOADOUT_DELETE_VARIATION", variation.name, nil, {
 		callback = function()
+			if self:IsChangingTalents() then
+				return
+			end
+			if IsApplied() then
+				ShowAppliedError()
+				return
+			end
+			local wasOpen = self:IsOpenForEditing(configID, variation.id) or self:IsTargetQueued(configID, variation.id)
+			if record.active == variation.id then
+				-- The (unapplied) Blizzard loadout still holds this variation's talents; WoW can
+				-- only change them by applying it. Mark them unnamed so they're never saved over
+				-- the base build; selecting the loadout loads its base build again.
+				record.active = nil
+				record.orphan = ns.FingerprintLoadoutString(self.talentsFrame, variation.importString)
+			end
 			ns.RemoveVariation(record, variation.id)
 			if #record.variations == 0 and record.active == "base" then
 				ns.DeleteLoadoutRecord(configID)
+			end
+			if wasOpen then
+				self:ReturnToApplied()
 			end
 			self:QueueRefresh()
 		end,
@@ -1234,6 +1310,12 @@ local function Row_ShowTooltip(row)
 		GameTooltip_AddNormalLine(GameTooltip, "Blizzard loadout")
 		if data.hasChildren then
 			GameTooltip_AddNormalLine(GameTooltip, "Selecting it loads its own (base) build.")
+		end
+		local record = ns.GetLoadoutRecord(data.configID)
+		if record and record.active == nil then
+			GameTooltip_AddColoredLine(GameTooltip,
+				"It still holds a deleted variation's talents. Apply it from here to restore its base build.",
+				NORMAL_FONT_COLOR)
 		end
 	end
 	if data.isActive then

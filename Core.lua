@@ -14,7 +14,9 @@ ns.name = addonName
 --                     name = "Raid",        -- last known name, for messages only
 --                     base = "C0PA...",     -- hidden "base" build: the loadout's own talents
 --                     active = "base",      -- what the Blizzard loadout currently holds:
---                                           -- "base" or a variation id
+--                                           -- "base", a variation id, or nil when it holds
+--                                           -- unnamed talents (a deleted variation's)
+--                     orphan = nil,         -- fingerprint of those unnamed talents
 --                     collapsed = false,
 --                     nextID = 3,
 --                     variations = {
