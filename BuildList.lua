@@ -966,21 +966,55 @@ local function GetPopupEditBox(popup)
 	return popup.editBox or (popup.GetEditBox and popup:GetEditBox())
 end
 
+local function GetPopupButton1(popup)
+	return (popup.GetButton1 and popup:GetButton1()) or popup.button1
+end
+
+local function GetTypedName(editBox)
+	return strtrim(editBox:GetText() or "")
+end
+
+-- Accept is only enabled once a name (not just spaces) has been typed.
+local function NamePopup_UpdateAcceptButton(editBox)
+	local button1 = GetPopupButton1(editBox:GetParent())
+	if button1 then
+		button1:SetEnabled(GetTypedName(editBox) ~= "")
+	end
+end
+
 local function NamePopup_OnShow(popup, data)
 	local editBox = GetPopupEditBox(popup)
 	editBox:SetText(data.defaultName or "")
+	if editBox.Instructions then
+		-- Grey placeholder shown while the box is empty.
+		editBox.Instructions:SetText(data.placeholder or NAME or "Name")
+		editBox.Instructions:SetShown(editBox:GetText() == "")
+	end
 	editBox:HighlightText()
 	editBox:SetFocus()
+	NamePopup_UpdateAcceptButton(editBox)
+end
+
+-- Popup frames are shared with other dialogs; don't leave our placeholder behind.
+local function NamePopup_OnHide(popup)
+	local editBox = GetPopupEditBox(popup)
+	if editBox and editBox.Instructions then
+		editBox.Instructions:SetText("")
+	end
 end
 
 local function NamePopup_OnAccept(popup, data)
-	local name = strtrim(GetPopupEditBox(popup):GetText() or "")
+	local name = GetTypedName(GetPopupEditBox(popup))
 	if name ~= "" then
 		data.callback(name)
 	end
 end
 
 local function NamePopup_OnEnterPressed(editBox, data)
+	-- Enter does nothing until a name is typed.
+	if GetTypedName(editBox) == "" then
+		return
+	end
 	local popup = editBox:GetParent()
 	NamePopup_OnAccept(popup, data)
 	popup:Hide()
@@ -993,8 +1027,10 @@ StaticPopupDialogs["FURIED_LOADOUT_NEW_VARIATION"] = {
 	hasEditBox = true,
 	maxLetters = 64,
 	OnShow = NamePopup_OnShow,
+	OnHide = NamePopup_OnHide,
 	OnAccept = NamePopup_OnAccept,
 	EditBoxOnEnterPressed = NamePopup_OnEnterPressed,
+	EditBoxOnTextChanged = NamePopup_UpdateAcceptButton,
 	EditBoxOnEscapePressed = function(editBox) editBox:GetParent():Hide() end,
 	timeout = 0,
 	whileDead = true,
@@ -1008,8 +1044,10 @@ StaticPopupDialogs["FURIED_LOADOUT_RENAME_VARIATION"] = {
 	hasEditBox = true,
 	maxLetters = 64,
 	OnShow = NamePopup_OnShow,
+	OnHide = NamePopup_OnHide,
 	OnAccept = NamePopup_OnAccept,
 	EditBoxOnEnterPressed = NamePopup_OnEnterPressed,
+	EditBoxOnTextChanged = NamePopup_UpdateAcceptButton,
 	EditBoxOnEscapePressed = function(editBox) editBox:GetParent():Hide() end,
 	timeout = 0,
 	whileDead = true,
@@ -1046,10 +1084,9 @@ function BuildListMixin:CreateVariation(data)
 		return
 	end
 
-	local count = record and #record.variations or 0
-	local defaultName = string.format("%s %d", parentName, count + 1)
 	StaticPopup_Show("FURIED_LOADOUT_NEW_VARIATION", parentName, nil, {
-		defaultName = defaultName,
+		defaultName = "",
+		placeholder = "Variation name",
 		callback = function(name)
 			local target = ns.GetLoadoutRecord(configID)
 			if not target then
@@ -1078,6 +1115,7 @@ function BuildListMixin:RenameVariation(data)
 	end
 	StaticPopup_Show("FURIED_LOADOUT_RENAME_VARIATION", variation.name, nil, {
 		defaultName = variation.name,
+		placeholder = "Variation name",
 		callback = function(name)
 			variation.name = name
 			self:QueueRefresh()
