@@ -1335,7 +1335,8 @@ local function Row_ShowTooltip(row)
 	elseif data.isActive then
 		GameTooltip_AddInstructionLine(GameTooltip, "Click to edit.")
 	else
-		GameTooltip_AddInstructionLine(GameTooltip, "Click to view and edit. Double-click to apply.")
+		GameTooltip_AddInstructionLine(GameTooltip, "Click to view and edit.")
+		GameTooltip_AddInstructionLine(GameTooltip, "Double-click to apply.")
 	end
 	GameTooltip_AddInstructionLine(GameTooltip, "Shift-click to link in chat.")
 	GameTooltip:Show()
