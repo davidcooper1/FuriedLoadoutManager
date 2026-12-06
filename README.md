@@ -2,7 +2,7 @@
 
 A retail World of Warcraft addon for storing more talent builds than the default client allows.
 
-## Current state (v0.7.1)
+## Current state (v0.8.0)
 
 - Adds a scrollable **Loadouts** panel on the left of the Talents tab. While that tab is showing, the window is widened by the panel's width and the tree is shifted right, so the panel never covers talent nodes. Other tabs and inspect use Blizzard's normal layout.
 - Lists the current spec's Blizzard loadouts. The applied build has a gold bar; the build the tree is currently showing has a tinted background.
@@ -18,6 +18,16 @@ A retail World of Warcraft addon for storing more talent builds than the default
 - The first variation also stores the parent's own talents as a hidden **base** build. Selecting the parent loads the base build, and the parent is shown as applied only when the base build is what it holds.
 - The addon tracks which build each loadout holds. If a loadout's saved talents change outside the panel (Apply Changes after editing, Blizzard's dropdown, or while the addon was disabled), it matches them to one of its builds, or, if none match, saves them into the build that was active (with a chat notice for changes found at login).
 - **Gear** on a loadout opens Blizzard's loadout settings. Variations have **rename** (pencil) and **delete** (trash) buttons instead. Only the variation applied to your character can't be deleted. Deleting one that's open drops back to the applied build; deleting one an unapplied loadout still holds leaves that loadout holding unnamed talents (never saved over its base build) until you apply one of its builds from the panel. Deleting a Blizzard loadout removes its variations.
+
+## Applied build tracking
+
+The addon also stores which build is applied (per character and spec) with a fingerprint of its talents, so the game losing or resetting its own record doesn't lose it:
+
+- **Talents unchanged:** the stored build stays applied. If the game's selected loadout was lost (Default Loadout) or changed to another loadout, it's put back.
+- **Talents changed:** the addon picks the build they match: the selected loadout's builds first, then any loadout's. A variation its loadout doesn't hold is saved into that loadout. If nothing matches, the selected loadout keeps its edits (as before).
+- **Explicit choices** (double-click, the API, Blizzard's loadout dropdown) replace the stored build right away, even when the talents are the same.
+
+Single-clicking a loadout with the same talents as the applied build now only previews it; double-click to switch.
 
 ## API
 
@@ -68,4 +78,5 @@ Copy this folder into `World of Warcraft\_retail_\Interface\AddOns\FuriedLoadout
 - `LoadoutString.lua`: talent string parsing, comparison, staging a build onto the live tree, and adding free (granted) nodes back for sharing
 - `BuildList.xml`: row template
 - `BuildList.lua`: the scrollable panel attached to `PlayerSpellsFrame.TalentsFrame`
+- `Applied.lua`: the stored applied build and restoring the game's selection
 - `API.lua`: the public API (`FuriedLoadoutManagerAPI`)

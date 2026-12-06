@@ -271,6 +271,7 @@ local function FinishHeadless(success, reason)
 			C_ClassTalents.UpdateLastSelectedSavedConfigID(state.specID, state.configID)
 		end
 		ns.Debug("API: applied", state.configID, state.entryKey)
+		ns.RecordAppliedBuild(state.specID, state.configID, state.entryKey)
 		ns.FireCallback("BuildApplied", state.configID, variationID)
 	else
 		-- Drop anything still staged, and put the applied loadout back as last selected

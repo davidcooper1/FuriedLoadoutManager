@@ -685,10 +685,6 @@ function BuildListMixin:EditTarget(configID, entryKey, force)
 						talentsFrame:RollbackConfig()
 					end
 					useLoad = true
-				elseif not talentsFrame:HasAnyConfigChanges() and not self:IsAppliedLoadout(configID) then
-					-- Same talents as the applied build: nothing to commit. Let Blizzard's load
-					-- switch to it instantly, as the dropdown would.
-					useLoad = true
 				end
 			end
 			talentsFrame:UpdateConfigButtonsState()
@@ -1298,6 +1294,7 @@ function BuildListMixin:FinishPendingApply()
 	self:MarkAppliedAndSelected(configID)
 	local record = ns.GetLoadoutRecord(configID)
 	ns.FireCallback("BuildApplied", configID, ns.ToVariationID(record and record.active))
+	ns.RecordAppliedBuild(self:GetSpecID(), configID, record and record.active)
 
 	local token = self.actionToken
 	for _, delay in ipairs(VERIFY_DELAYS) do
