@@ -286,11 +286,14 @@ function ns.StageLoadoutString(io, importString)
 	end
 
 	if StageByDiff(configID, parsed.treeID, parsed) then
+		ns.Debug("staged by diff")
 		return true
 	end
 	if StageByReset(configID, parsed.treeID, parsed) then
+		ns.Debug("staged by reset")
 		return true
 	end
+	ns.Debug("staging failed")
 	return false, "Couldn't load every talent in this build (it may be from before a talent update)."
 end
 

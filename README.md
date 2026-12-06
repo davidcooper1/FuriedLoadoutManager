@@ -2,7 +2,7 @@
 
 A retail World of Warcraft addon for storing more talent builds than the default client allows.
 
-## Current state (v0.6.17)
+## Current state (v0.6.18)
 
 - Adds a scrollable **Talent Builds** panel on the left of the Talents tab. While that tab is showing, the window is widened by the panel's width and the tree is shifted right, so the panel never covers talent nodes. Other tabs and inspect use Blizzard's normal layout.
 - Lists the current spec's Blizzard loadouts. The applied build has a gold bar; the build the tree is currently showing has a tinted background.
@@ -21,7 +21,8 @@ A retail World of Warcraft addon for storing more talent builds than the default
 
 ## Commands
 
-- `/flm debug`: toggle chat output for talent-change tracking (commit start/end, the talent-change cast's events, restores, and every talent API call with its caller, CONFIG_COMMIT_FAILED and UI errors). Saved between sessions.
+- `/flm debug`: toggle chat output for talent-change tracking (commit start/end, the talent-change cast's events, restores, and every talent API call with its caller, CONFIG_COMMIT_FAILED and UI errors). Saved between sessions. The last 3000 lines are also kept in the saved variables (`WTF\Account\<account>\SavedVariables\FuriedLoadoutManager.lua`, written on `/reload` or logout).
+- `/flm debug clear`: empty that saved debug log.
 
 ## Install
 

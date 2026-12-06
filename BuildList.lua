@@ -905,13 +905,32 @@ function BuildListMixin:RestoreAfterFailedCommit(appliedConfigID, specID, attemp
 		talentsFrame:CheckUpdateLastSelectedConfigID(appliedConfigID)
 	end
 
+	if isFirstCheck and attempt and attempt.configID == appliedConfigID then
+		self:RepairAppliedLoadoutSave(appliedConfigID)
+	end
+
 	-- Reopen the build that was being applied (Blizzard's failure handling swaps the tree
-	-- back). Not possible for edits to the applied loadout itself: those aren't saved
+	-- back): another loadout, or another build of the applied loadout (its base build or a
+	-- variation). Not possible for plain edits to the applied build: those aren't saved
 	-- anywhere, so that case just shows the applied build.
-	if attempt and attempt.configID ~= appliedConfigID and C_Traits.GetConfigInfo(attempt.configID) then
+	local reopenEntry
+	if attempt and C_Traits.GetConfigInfo(attempt.configID) then
 		local entryKey = NormalizeEntryKey(attempt.configID, attempt.entryKey)
+		if attempt.configID ~= appliedConfigID then
+			reopenEntry = entryKey or false
+		else
+			local record = ns.GetLoadoutRecord(appliedConfigID)
+			if record and entryKey and entryKey ~= record.active and ns.GetEntryString(record, entryKey) then
+				reopenEntry = entryKey
+			end
+		end
+	end
+	if reopenEntry ~= nil then
+		local entryKey = reopenEntry or nil
 		local isOpen = self:IsOpenForEditing(attempt.configID, entryKey) or self:IsTargetQueued(attempt.configID, entryKey)
-		if isFirstCheck or not isOpen then
+		local reopen = isFirstCheck or not isOpen or not self:TreeMatchesShownTarget()
+		ns.Debug("restore: reopen", attempt.configID, entryKey, "open:", isOpen, "reopening:", reopen)
+		if reopen then
 			self.editingConfigID = nil
 			self.editingEntry = nil
 			self.editsMade = false
@@ -926,6 +945,68 @@ function BuildListMixin:RestoreAfterFailedCommit(appliedConfigID, specID, attemp
 		self:ReturnToApplied()
 	end
 	self:QueueRefresh()
+end
+
+-- A cancelled change into the applied loadout (e.g. variation -> its base build) can
+-- leave the attempted build saved in the loadout even though the talents didn't change.
+-- The record would then follow the saved talents and mark the wrong build applied. If the
+-- loadout no longer holds the build its record says is applied, and the live talents are
+-- that build, save them back into it.
+function BuildListMixin:RepairAppliedLoadoutSave(configID)
+	local record = ns.GetLoadoutRecord(configID)
+	if not record or not record.active then
+		return
+	end
+	local io = self.talentsFrame
+	local saved = ns.GetSavedLoadoutString(configID)
+	local expected = ns.GetEntryString(record, record.active)
+	local savedFingerprint = saved and ns.FingerprintLoadoutString(io, saved)
+	local expectedFingerprint = expected and ns.FingerprintLoadoutString(io, expected)
+	if not savedFingerprint or not expectedFingerprint or savedFingerprint == expectedFingerprint then
+		return
+	end
+	if io:IsCommitInProgress() then
+		return
+	end
+	if io:HasAnyConfigChanges() then
+		self:HideTreeUntilSettled()
+		io:RollbackConfig()
+	end
+	local ok, live = pcall(io.GetLoadoutExportString, io)
+	local liveFingerprint = ok and live and live ~= "" and ns.FingerprintLoadoutString(io, live)
+	if liveFingerprint ~= expectedFingerprint then
+		ns.Debug("repair: live talents aren't the recorded build; leaving loadout", configID)
+		return
+	end
+	ns.Debug("repair: loadout holds the cancelled build; saving the applied talents back", configID, record.active)
+	C_ClassTalents.SaveConfig(configID)
+end
+
+-- Whether the live tree (with anything staged) holds the build the panel marks as shown.
+-- True when it can't tell, or while a load is waiting or the build has been edited.
+function BuildListMixin:TreeMatchesShownTarget()
+	local configID, entryKey = self:GetShownTarget()
+	if not configID or self.queuedLoadFunc or self.editsMade then
+		return true
+	end
+	local io = self.talentsFrame
+	local expected
+	if entryKey then
+		expected = ns.GetEntryString(ns.GetLoadoutRecord(configID), entryKey)
+	else
+		expected = ns.GetSavedLoadoutString(configID)
+	end
+	local ok, live = pcall(io.GetLoadoutExportString, io)
+	if not expected or not ok or not live or live == "" then
+		return true
+	end
+	local expectedFingerprint = ns.FingerprintLoadoutString(io, expected)
+	local liveFingerprint = ns.FingerprintLoadoutString(io, live)
+	if expectedFingerprint and liveFingerprint and expectedFingerprint ~= liveFingerprint then
+		ns.Debug("tree doesn't match shown build", configID, entryKey)
+		return false
+	end
+	return true
 end
 
 -- Remember which loadout a commit is saving into. The talent-change cast's result

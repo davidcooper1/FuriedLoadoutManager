@@ -176,6 +176,7 @@ function ns.Print(message)
 end
 
 -- Debug output for talent-change tracking. Toggle with /flm debug (saved).
+local DEBUG_LOG_MAX_LINES = 3000
 function ns.Debug(...)
 	if not (ns.db and ns.db.debug) then
 		return
@@ -184,7 +185,19 @@ function ns.Debug(...)
 	for index = 1, select("#", ...) do
 		table.insert(parts, tostring((select(index, ...))))
 	end
-	print(("|cff8888ffFLM %.2f:|r %s"):format(GetTime(), table.concat(parts, " ")))
+	local line = ("%.2f: %s"):format(GetTime(), table.concat(parts, " "))
+	print("|cff8888ffFLM|r " .. line)
+	-- Also kept in the saved variables (written on /reload or logout), so a long trace can
+	-- be read from WTF\Account\<account>\SavedVariables\FuriedLoadoutManager.lua.
+	local log = ns.db.debugLog
+	if type(log) ~= "table" then
+		log = {}
+		ns.db.debugLog = log
+	end
+	table.insert(log, date("%H:%M:%S ") .. line)
+	while #log > DEBUG_LOG_MAX_LINES do
+		table.remove(log, 1)
+	end
 end
 
 -- With debug on, log every talent-changing API call (from any code, with its caller),
@@ -255,8 +268,13 @@ SlashCmdList.FURIEDLOADOUTMANAGER = function(input)
 		ns.db.debug = not ns.db.debug
 		ns.EnableDebugHooksIfNeeded()
 		ns.Print("debug output " .. (ns.db.debug and "on" or "off") .. ".")
+	elseif command == "debug clear" then
+		if ns.db then
+			ns.db.debugLog = {}
+			ns.Print("debug log cleared.")
+		end
 	else
-		ns.Print("commands: /flm debug (toggle talent-change debug output)")
+		ns.Print("commands: /flm debug (toggle talent-change debug output), /flm debug clear (empty the saved debug log)")
 	end
 end
 
