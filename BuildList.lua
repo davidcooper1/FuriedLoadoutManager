@@ -1165,8 +1165,19 @@ end
 
 -- Apply a Blizzard loadout exactly as picking it in the dropdown does: LoadConfig with
 -- autoApply, which has the server load the saved loadout itself. Replaces anything staged.
-function BuildListMixin:LoadAndApplyLoadout(configID)
+-- entryKey: for a loadout with variations, which of its builds this applies (the loadout
+-- holds its talents). Builds can share talents, so record the one clicked as the one it
+-- holds rather than leaving whichever was recorded before; undone if the change fails.
+function BuildListMixin:LoadAndApplyLoadout(configID, entryKey)
 	local talentsFrame = self.talentsFrame
+	local record = entryKey and ns.GetLoadoutRecord(configID)
+	local restore
+	if record and record.active ~= entryKey then
+		restore = { configID = configID, previous = record.active, orphan = record.orphan }
+		record.active = entryKey
+		record.orphan = nil
+	end
+	self.pendingActiveRestore = restore
 	talentsFrame.LoadSystem:SetSelectionID(configID)
 	-- Also finish it ourselves after the change, in case Blizzard's bookkeeping doesn't.
 	self.editingConfigID = configID
@@ -1177,6 +1188,11 @@ function BuildListMixin:LoadAndApplyLoadout(configID)
 	local autoApply = true
 	local loadSuccess, changeError = talentsFrame:LoadConfigInternal(configID, autoApply)
 	if not loadSuccess then
+		if restore then
+			record.active = restore.previous
+			record.orphan = restore.orphan
+		end
+		self.pendingActiveRestore = nil
 		self.editingConfigID = nil
 		self.pendingApplyConfigID = nil
 		if self.pendingApplyTicker then
@@ -1224,7 +1240,7 @@ function BuildListMixin:CommitOpenedLoadout(configID, attempt)
 	-- loads the saved loadout rather than taking the staged copy as edits.
 	if not self.editsMade and not self:IsAppliedLoadout(configID)
 		and (not self.editingEntry or self:LoadoutHoldsEntry(configID, self.editingEntry)) then
-		self:LoadAndApplyLoadout(configID)
+		self:LoadAndApplyLoadout(configID, self.editingEntry)
 		return
 	end
 
