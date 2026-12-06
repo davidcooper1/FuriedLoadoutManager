@@ -32,6 +32,31 @@ local COMMIT_FAILED_EVENT = "CONFIG_COMMIT_FAILED"
 local SUPPRESS_RELEASE_DELAY = 0.5
 local SUPPRESS_MAX_SECONDS = 25
 
+-- Accent color per specialization (class file, then spec index), matching the dominant
+-- color of the talent tree's background art for that spec. Taken from the art itself
+-- (TalentsClassBackground*.blp): the hue of its brightest saturated areas, at a fixed
+-- saturation and brightness so every spec reads the same against the dark panel.
+local SPEC_ACCENTS = {
+	DEATHKNIGHT = { { 1.00, 0.29, 0.25 }, { 0.25, 0.65, 1.00 }, { 0.81, 1.00, 0.25 } },
+	DEMONHUNTER = { { 0.56, 1.00, 0.25 }, { 0.55, 0.25, 1.00 }, { 0.25, 0.25, 1.00 } },
+	DRUID = { { 0.27, 0.25, 1.00 }, { 1.00, 0.25, 0.62 }, { 1.00, 0.44, 0.25 }, { 0.50, 1.00, 0.25 } },
+	EVOKER = { { 1.00, 0.25, 0.69 }, { 0.25, 1.00, 0.69 }, { 1.00, 0.74, 0.25 } },
+	HUNTER = { { 0.25, 0.56, 1.00 }, { 1.00, 0.94, 0.25 }, { 1.00, 0.44, 0.25 } },
+	MAGE = { { 0.31, 0.25, 1.00 }, { 1.00, 0.55, 0.25 }, { 0.25, 0.54, 1.00 } },
+	MONK = { { 0.77, 1.00, 0.25 }, { 0.25, 1.00, 0.78 }, { 1.00, 0.30, 0.25 } },
+	PALADIN = { { 1.00, 0.71, 0.25 }, { 1.00, 0.45, 0.25 }, { 1.00, 0.70, 0.25 } },
+	PRIEST = { { 0.25, 0.75, 1.00 }, { 1.00, 0.75, 0.25 }, { 1.00, 0.25, 0.38 } },
+	ROGUE = { { 1.00, 0.48, 0.25 }, { 0.25, 1.00, 0.92 }, { 1.00, 0.25, 0.43 } },
+	SHAMAN = { { 0.25, 0.53, 1.00 }, { 0.25, 0.32, 1.00 }, { 0.25, 0.80, 1.00 } },
+	WARLOCK = { { 0.37, 0.25, 1.00 }, { 1.00, 0.41, 0.25 }, { 1.00, 0.50, 0.25 } },
+	WARRIOR = { { 0.25, 0.86, 1.00 }, { 0.25, 0.87, 1.00 }, { 1.00, 0.45, 0.25 } },
+}
+local DEFAULT_ACCENT = { 1, 0.82, 0 } -- Blizzard gold
+-- Text in the accent color is mixed toward white so it stays readable on the dark panel.
+local ACCENT_TEXT_WHITE_MIX = 0.4
+local ACCENT_LINE_ALPHA = 0.35
+local ACCENT_TINT_ALPHA = 0.15
+
 local BuildListMixin = {}
 
 function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
@@ -52,7 +77,7 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 	border:SetPoint("TOPRIGHT")
 	border:SetPoint("BOTTOMRIGHT")
 	border:SetWidth(1)
-	border:SetColorTexture(1, 0.82, 0, 0.35)
+	self.Border = border
 
 	local title = self:CreateFontString(nil, "ARTWORK", "GameFontNormal")
 	title:SetPoint("TOPLEFT", 10, TITLE_TOP_OFFSET)
@@ -65,7 +90,8 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 	divider:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -6)
 	divider:SetPoint("TOPRIGHT", title, "BOTTOMRIGHT", 0, -6)
 	divider:SetHeight(1)
-	divider:SetColorTexture(1, 0.82, 0, 0.35)
+	self.Divider = divider
+	self:UpdateAccent()
 
 	local scrollBox = CreateFrame("Frame", nil, self, "WowScrollBoxList")
 	scrollBox:SetPoint("TOPLEFT", divider, "BOTTOMLEFT", -4, -4)
@@ -1547,8 +1573,50 @@ function BuildListMixin:ReconcileRecords(specID, loadouts)
 	end
 end
 
+-- The accent color for the spec shown in the talent frame (see SPEC_ACCENTS).
+function BuildListMixin:GetSpecAccent()
+	local specID = self:GetSpecID()
+	local talentsFrame = self.talentsFrame
+	local classID = talentsFrame and talentsFrame.GetClassID and talentsFrame:GetClassID()
+		or select(3, UnitClass("player"))
+	if not specID or not classID then
+		return DEFAULT_ACCENT
+	end
+	local classFile = select(2, GetClassInfo(classID))
+	local accents = classFile and SPEC_ACCENTS[classFile]
+	if not accents then
+		return DEFAULT_ACCENT
+	end
+	for index = 1, GetNumSpecializationsForClassID(classID) or 0 do
+		if GetSpecializationInfoForClassID(classID, index) == specID then
+			return accents[index] or DEFAULT_ACCENT
+		end
+	end
+	return DEFAULT_ACCENT
+end
+
+-- Color the panel's accents (edge, divider, title, the applied build's bar and text, the
+-- shown build's tint) to match the spec's talent art. Rows pick it up when (re)drawn.
+function BuildListMixin:UpdateAccent()
+	local accent = self:GetSpecAccent()
+	if accent == self.accent then
+		return false
+	end
+	self.accent = accent
+	local r, g, b = accent[1], accent[2], accent[3]
+	local mix = ACCENT_TEXT_WHITE_MIX
+	self.accentText = { r + (1 - r) * mix, g + (1 - g) * mix, b + (1 - b) * mix }
+	self.Border:SetColorTexture(r, g, b, ACCENT_LINE_ALPHA)
+	self.Divider:SetColorTexture(r, g, b, ACCENT_LINE_ALPHA)
+	self.Title:SetTextColor(unpack(self.accentText))
+	return true
+end
+
 function BuildListMixin:Refresh()
 	local specID = self:GetSpecID()
+	if self:UpdateAccent() then
+		self.listSignature = nil -- redraw every row in the new colors
+	end
 	local loadouts = ns.GetBlizzardLoadouts(specID)
 
 	self:UpdateConfirmedApplied()
@@ -2120,7 +2188,7 @@ function BuildListMixin:InitRow(row, elementData)
 		row.ExpandButton:Hide()
 		row.Text:SetFontObject("GameFontNormalSmall")
 		row.Text:SetText(elementData.text)
-		row.Text:SetTextColor(NORMAL_FONT_COLOR:GetRGB())
+		row.Text:SetTextColor(unpack(self.accentText))
 		row.Text:SetPoint("LEFT", 4, -2)
 		row.Selected:Hide()
 		row.SelectedBar:Hide()
@@ -2143,18 +2211,22 @@ function BuildListMixin:InitRow(row, elementData)
 	else
 		row.ExpandButton:SetShown(elementData.hasChildren)
 		if elementData.hasChildren then
-			local texture = elementData.expanded and "Interface\\Buttons\\UI-MinusButton-Up" or "Interface\\Buttons\\UI-CopyButton-Up"
+			local texture = elementData.expanded and "Interface\\Buttons\\UI-MinusButton-Up" or "Interface\\Buttons\\UI-PlusButton-Up"
 			row.ExpandButton:SetNormalTexture(texture)
 		end
 		row.Text:SetPoint("LEFT", PARENT_TEXT_INDENT, 0)
 	end
 
-	-- Gold bar + gold text: applied. Tinted background: what the tree is showing.
+	-- Accent bar + accent text: applied. Tinted background: what the tree is showing.
+	-- (Accent: the spec's color, see UpdateAccent.)
 	local active = elementData.isActive
+	local accent = self.accent
+	row.SelectedBar:SetColorTexture(accent[1], accent[2], accent[3], 1)
+	row.Selected:SetColorTexture(accent[1], accent[2], accent[3], ACCENT_TINT_ALPHA)
 	row.SelectedBar:SetShown(active)
 	row.Selected:SetShown(elementData.isSelected)
 	if active then
-		row.Text:SetTextColor(NORMAL_FONT_COLOR:GetRGB())
+		row.Text:SetTextColor(unpack(self.accentText))
 	elseif elementData.kind == "variant" then
 		row.Text:SetTextColor(0.85, 0.85, 0.85)
 	else
