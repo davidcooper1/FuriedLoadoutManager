@@ -13,6 +13,8 @@ local DOUBLE_CLICK_SECONDS = 0.4
 -- (Blizzard's own commit timeout is 6s), so a stale one can't mark the wrong loadout.
 local PENDING_APPLY_SECONDS = 10
 local PENDING_POLL_SECONDS = 0.25
+-- After a talent change ends, wait this long for events to settle before checking it.
+local COMMIT_SETTLE_SECONDS = 0.3
 local VERIFY_DELAYS = { 0.5, 1.5, 3 }
 -- WoW rejects talent loads that come too close together ("You can't do that right now"),
 -- so loads from the panel are spaced out, latest click wins, and retried on failure.
@@ -129,8 +131,10 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 			self:UpdateConfirmedApplied()
 		end
 		if reason == TalentFrameBaseMixin.CommitUpdateReasons.CommitSucceeded then
+			-- Don't take "succeeded" at face value (a cancelled cast can end up here too):
+			-- check the talents actually changed once things settle.
 			if self.pendingApplyConfigID then
-				self:FinishPendingApply()
+				C_Timer.After(COMMIT_SETTLE_SECONDS, function() self:EvaluatePendingCommit() end)
 			end
 		elseif reason == TalentFrameBaseMixin.CommitUpdateReasons.CommitFailed then
 			self:OnCommitFailed()
@@ -668,12 +672,64 @@ end
 -- as last selected before the change completes, and Blizzard's own reset on failure then
 -- goes back to that loadout instead of the one actually applied.
 function BuildListMixin:UpdateConfirmedApplied()
-	if self.talentsFrame:IsCommitInProgress() or self.pendingApplyConfigID or self.restoringFailedCommit then
+	local talentsFrame = self.talentsFrame
+	if talentsFrame:IsCommitInProgress() or self.pendingApplyConfigID or self.restoringFailedCommit then
 		return
 	end
 	local specID = self:GetSpecID()
 	self.confirmedAppliedSpecID = specID
 	self.confirmedAppliedConfigID = ns.GetActiveConfigID(specID)
+	-- The applied talents themselves, to tell afterwards whether a change really happened.
+	if not talentsFrame:HasAnyConfigChanges() then
+		self.confirmedLiveFingerprint = self:GetLiveFingerprint() or self.confirmedLiveFingerprint
+	end
+end
+
+-- Fingerprint of the talents on the live tree (purchased nodes only). Only meaningful
+-- with nothing staged.
+function BuildListMixin:GetLiveFingerprint()
+	local talentsFrame = self.talentsFrame
+	if talentsFrame:IsInspecting() then
+		return nil
+	end
+	local ok, liveString = pcall(talentsFrame.GetLoadoutExportString, talentsFrame)
+	if not ok or not liveString or liveString == "" then
+		return nil
+	end
+	return ns.FingerprintLoadoutString(talentsFrame, liveString)
+end
+
+-- A talent change into a loadout opened here has ended (or stopped progressing). Decide
+-- from the talents themselves whether it applied: Blizzard's success/failure signals and
+-- "nothing left staged" aren't reliable when a cast is cancelled.
+local COMMIT_RECHECKS = 4
+local COMMIT_RECHECK_SECONDS = 0.4
+
+function BuildListMixin:EvaluatePendingCommit(attempt)
+	attempt = attempt or 0
+	local talentsFrame = self.talentsFrame
+	local configID = self.pendingApplyConfigID
+	if not configID or talentsFrame:IsCommitInProgress() then
+		return
+	end
+	local before = self.pendingPreCommitFingerprint
+	local stillStaged = talentsFrame:HasAnyConfigChanges()
+	local now = not stillStaged and self:GetLiveFingerprint()
+
+	if not stillStaged and (before == nil or now == nil or now ~= before) then
+		-- The applied talents changed: it went through.
+		self:FinishPendingApply()
+	elseif not stillStaged and attempt < COMMIT_RECHECKS then
+		-- Talents look unchanged; the live tree may just not have caught up yet.
+		C_Timer.After(COMMIT_RECHECK_SECONDS, function()
+			if self.pendingApplyConfigID == configID then
+				self:EvaluatePendingCommit(attempt + 1)
+			end
+		end)
+	else
+		-- Changes are still staged, or the talents never changed: it didn't apply.
+		self:OnCommitFailed()
+	end
 end
 
 local FAILED_COMMIT_RESTORE_DELAYS = { 0.1, 0.6 }
@@ -733,6 +789,10 @@ end
 -- cast is done (no commit in progress, nothing staged) and finish it. This doesn't rely
 -- on any single Blizzard callback; the commit-succeeded hook may just finish it sooner.
 function BuildListMixin:SetPendingApply(configID)
+	-- Snapshot the applied talents (taken before anything was staged) to compare against.
+	if not self.pendingApplyConfigID then
+		self.pendingPreCommitFingerprint = self.confirmedLiveFingerprint
+	end
 	self.pendingApplyConfigID = configID
 	self.pendingApplyTime = GetTime()
 	self.pendingApplySawCommit = false
@@ -751,16 +811,17 @@ function BuildListMixin:SetPendingApply(configID)
 			self.pendingApplySawCommit = true
 			return
 		end
-		if GetTime() - self.pendingApplyTime > PENDING_APPLY_SECONDS then
+		-- The change has stopped (the cast ran or was cancelled), or never got going:
+		-- check what actually happened.
+		local elapsed = GetTime() - self.pendingApplyTime
+		local stopped = self.pendingApplySawCommit or elapsed > 1
+		if stopped or elapsed > PENDING_APPLY_SECONDS then
 			ticker:Cancel()
-			self.pendingApplyConfigID = nil
-			return
-		end
-		-- Done once the cast has run (or the change needed no cast) and nothing is staged.
-		local settled = self.pendingApplySawCommit or (GetTime() - self.pendingApplyTime) > 1
-		if settled and not talentsFrame:HasAnyConfigChanges() then
-			ticker:Cancel()
-			self:FinishPendingApply()
+			C_Timer.After(COMMIT_SETTLE_SECONDS, function()
+				if self.actionToken == token then
+					self:EvaluatePendingCommit()
+				end
+			end)
 		end
 	end)
 end
