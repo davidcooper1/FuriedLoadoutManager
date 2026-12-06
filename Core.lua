@@ -195,9 +195,21 @@ local function InstallDebugHooks()
 		return
 	end
 	debugHooksInstalled = true
+	-- The Lua code that made the call: skip this function, the hook and the C wrapper, and
+	-- show the first two addon frames (e.g. Blizzard_ClassTalentsFrame.lua:1139 and its caller).
 	local function Caller()
-		local stack = debugstack(3, 1, 0) or ""
-		return (stack:match("AddOns[/\\]([^:]+:%d+)") or stack:gsub("\n.*", ""))
+		local stack = debugstack(3, 6, 0) or ""
+		local frames = {}
+		for file, line in stack:gmatch("AddOns[/\\]([^:\n\"%]]+)[\"%]]*:(%d+)") do
+			table.insert(frames, (file:match("[^/\\]+$") or file) .. ":" .. line)
+			if #frames == 2 then
+				break
+			end
+		end
+		if #frames == 0 then
+			return (stack:gsub("\n.*", ""))
+		end
+		return table.concat(frames, " < ")
 	end
 	local function Hook(apiTable, tableName, functionName)
 		if apiTable and apiTable[functionName] then

@@ -520,8 +520,12 @@ end
 -- on the live tree and selects its Blizzard loadout in the dropdown. Apply Changes then
 -- commits with that loadout selected, saving the talents into it and switching to it.
 -- Until then the applied build is unchanged.
---   Plain loadout: staged with LoadConfig (autoApply=false), like the dropdown.
---   Base build / variation: staged from its talent string (reset tree, buy each node).
+--   Every build is staged node by node from its talent string, like editing by hand, so
+--   Apply Changes is an ordinary commit of edits. (A loadout staged with the dropdown's
+--   LoadConfig(autoApply=false) and then committed applies, but the server also rejects
+--   part of it: "Unable to learn talent" and CONFIG_COMMIT_FAILED, after which Blizzard
+--   reselects the previous loadout.) A plain loadout falls back to LoadConfig if its
+--   string can't be staged.
 -- force: reopen even if it looks open already, without the discard-changes prompt
 -- (used to restore the build that was being applied after a cancelled change).
 function BuildListMixin:EditTarget(configID, entryKey, force)
@@ -586,7 +590,10 @@ function BuildListMixin:EditTarget(configID, entryKey, force)
 		local previousSelection = talentsFrame.LoadSystem:GetSelectionID()
 		-- Staged by the dropdown-style load (LoadConfig), not node by node: clear it before
 		-- staging a string. Anything else (a string staged here, edits) is diffed from as-is.
-		local hasPlainLoadStaged = self.editingConfigID ~= nil and self.editingEntry == nil
+		local hasPlainLoadStaged = self.editingConfigID ~= nil and self.stagedByLoad
+		-- A plain loadout's saved talents, read now so they're current.
+		local stageString = importString or (not entryKey and ns.GetSavedLoadoutString(configID))
+		self.stagedByLoad = false
 		self.editingConfigID = configID
 		self.editingEntry = entryKey
 		self.editsMade = false
@@ -594,20 +601,36 @@ function BuildListMixin:EditTarget(configID, entryKey, force)
 		talentsFrame.LoadSystem:SetSelectionID(configID)
 
 		local loadSuccess, changeError, canRetry
-		if importString then
+		local useLoad = not stageString
+		if stageString then
 			if hasPlainLoadStaged and talentsFrame:HasAnyConfigChanges() then
 				talentsFrame:RollbackConfig()
 			end
 			loadSuccess, changeError = self:RunTalentBatch(function()
-				return ns.StageLoadoutString(talentsFrame, importString)
+				return ns.StageLoadoutString(talentsFrame, stageString)
 			end)
 			talentsFrame.isConfigReadyToApply = false
-			talentsFrame:UpdateConfigButtonsState()
 			canRetry = false -- a string that can't be staged won't succeed on retry
-		else
+			if not entryKey then
+				if not loadSuccess then
+					ns.Debug("couldn't stage loadout string; using LoadConfig", changeError)
+					if talentsFrame:HasAnyConfigChanges() then
+						talentsFrame:RollbackConfig()
+					end
+					useLoad = true
+				elseif not talentsFrame:HasAnyConfigChanges() and not self:IsAppliedLoadout(configID) then
+					-- Same talents as the applied build: nothing to commit. Let Blizzard's load
+					-- switch to it instantly, as the dropdown would.
+					useLoad = true
+				end
+			end
+			talentsFrame:UpdateConfigButtonsState()
+		end
+		if useLoad then
 			local autoApply = false
 			local skipAnimation = true
 			loadSuccess, changeError = talentsFrame:LoadConfigInternal(configID, autoApply, skipAnimation)
+			self.stagedByLoad = loadSuccess and talentsFrame:HasAnyConfigChanges()
 			canRetry = true
 		end
 
@@ -725,6 +748,16 @@ end
 
 local TALENT_CHANGE_SPELL_ID = Constants.TraitConsts.COMMIT_COMBAT_TRAIT_CONFIG_CHANGES_SPELL_ID
 
+-- After the talent cast succeeds, how long to wait for Blizzard's commit to end before
+-- recording the loadout as applied anyway.
+local CAST_SUCCESS_FALLBACK_SECONDS = 1.5
+local RESTORE_POLL_SECONDS = 0.05
+local RESTORE_MAX_WAIT_SECONDS = 3
+local RESTORE_VERIFY_SECONDS = 0.5
+-- Blizzard reloads the last loadout when a change fails; space our reload after it, but
+-- only briefly (failed loads are retried).
+local RESTORE_LOAD_SPACING = 0.25
+
 -- Talent-change cast results decide whether a change into a loadout opened here applied:
 -- succeeded -> applied; interrupted/failed (e.g. moving) -> restore the applied build.
 -- A talent change with a cast just started. Its cast usually starts right after this; if
@@ -783,16 +816,6 @@ function BuildListMixin:OnTalentCastEvent(event, castGUID, spellID)
 		self:OnCommitFailed()
 	end
 end
-
--- After the talent cast succeeds, how long to wait for Blizzard's commit to end before
--- recording the loadout as applied anyway.
-local CAST_SUCCESS_FALLBACK_SECONDS = 1.5
-local RESTORE_POLL_SECONDS = 0.05
-local RESTORE_MAX_WAIT_SECONDS = 3
-local RESTORE_VERIFY_SECONDS = 0.5
--- Blizzard reloads the last loadout when a change fails; space our reload after it, but
--- only briefly (failed loads are retried).
-local RESTORE_LOAD_SPACING = 0.25
 
 -- The build a starting talent change is applying (loadout + which of its builds), so a
 -- cancelled change can leave it open in the tree.
@@ -1031,42 +1054,52 @@ function BuildListMixin:ApplyTarget(configID, entryKey)
 	end
 
 	-- Plain loadout: the dropdown's own load-and-apply flow.
-	local function Cancel()
-		if talentsFrame.lastSelectedConfigID then
-			talentsFrame.LoadSystem:SetSelectionID(talentsFrame.lastSelectedConfigID)
-		else
-			talentsFrame.LoadSystem:ClearSelection()
-		end
-		self:QueueRefresh()
-	end
-
-	local function Finish()
-		talentsFrame.LoadSystem:SetSelectionID(configID)
-		-- Also finish it ourselves after the commit, in case Blizzard's bookkeeping doesn't.
-		self.editingConfigID = configID
-		self.editingEntry = nil
-		self:SetPendingApply(configID)
-		local autoApply = true
-		local loadSuccess, changeError = talentsFrame:LoadConfigInternal(configID, autoApply)
-		if not loadSuccess then
-			self.editingConfigID = nil
-			self.pendingApplyConfigID = nil
-			talentsFrame:RollbackConfig()
-			Cancel()
-			talentsFrame:UpdateConfigButtonsState()
-			if changeError and changeError ~= "" then
-				UIErrorsFrame:AddExternalErrorMessage(changeError)
-			end
-		elseif not talentsFrame:IsCommitInProgress() then
-			-- No commit needed (talents already matched): finish now rather than waiting.
-			self:FinishPendingApply()
-		end
-		self:QueueRefresh()
-	end
-
 	self:ConfirmDiscardChanges(function()
-		self:QueueLoad(configID, nil, Finish)
-	end, Cancel)
+		self:QueueLoad(configID, nil, function() self:LoadAndApplyLoadout(configID) end)
+	end, function() self:RestoreLoadSystemSelection() end)
+end
+
+function BuildListMixin:RestoreLoadSystemSelection()
+	local talentsFrame = self.talentsFrame
+	if talentsFrame.lastSelectedConfigID then
+		talentsFrame.LoadSystem:SetSelectionID(talentsFrame.lastSelectedConfigID)
+	else
+		talentsFrame.LoadSystem:ClearSelection()
+	end
+	self:QueueRefresh()
+end
+
+-- Apply a Blizzard loadout exactly as picking it in the dropdown does: LoadConfig with
+-- autoApply, which has the server load the saved loadout itself. Replaces anything staged.
+function BuildListMixin:LoadAndApplyLoadout(configID)
+	local talentsFrame = self.talentsFrame
+	talentsFrame.LoadSystem:SetSelectionID(configID)
+	-- Also finish it ourselves after the change, in case Blizzard's bookkeeping doesn't.
+	self.editingConfigID = configID
+	self.editingEntry = nil
+	self.stagedByLoad = false
+	self:SetPendingApply(configID)
+	self.lastLoadTime = GetTime()
+	local autoApply = true
+	local loadSuccess, changeError = talentsFrame:LoadConfigInternal(configID, autoApply)
+	if not loadSuccess then
+		self.editingConfigID = nil
+		self.pendingApplyConfigID = nil
+		if self.pendingApplyTicker then
+			self.pendingApplyTicker:Cancel()
+			self.pendingApplyTicker = nil
+		end
+		talentsFrame:RollbackConfig()
+		self:RestoreLoadSystemSelection()
+		talentsFrame:UpdateConfigButtonsState()
+		if changeError and changeError ~= "" then
+			UIErrorsFrame:AddExternalErrorMessage(changeError)
+		end
+	elseif not talentsFrame:IsCommitInProgress() then
+		-- No change needed (talents already matched): finish now rather than waiting.
+		self:FinishPendingApply()
+	end
+	self:QueueRefresh()
 end
 
 -- The staged load from the first click can still be settling when the second click
@@ -1089,6 +1122,13 @@ function BuildListMixin:CommitOpenedLoadout(configID, attempt)
 		C_Timer.After(MIN_LOAD_INTERVAL - sinceLoad, function()
 			self:CommitOpenedLoadout(configID, attempt)
 		end)
+		return
+	end
+
+	-- A plain loadout opened without edits: apply it the dropdown's way, so the server
+	-- loads the saved loadout rather than taking the staged copy as edits.
+	if not self.editingEntry and not self.editsMade and not self:IsAppliedLoadout(configID) then
+		self:LoadAndApplyLoadout(configID)
 		return
 	end
 
