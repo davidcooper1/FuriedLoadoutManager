@@ -27,6 +27,10 @@ local TREE_SETTLE_FRAMES = 3   -- frames with no rebuild before showing the tree
 local TREE_MIN_HIDE_SECONDS = 0.08
 local TREE_MAX_HIDE_SECONDS = 0.4
 local TREE_FADE_IN_SECONDS = 0.12
+-- Handling CONFIG_COMMIT_FAILED for changes started here (see SuppressBlizzardCommitFailed).
+local COMMIT_FAILED_EVENT = "CONFIG_COMMIT_FAILED"
+local SUPPRESS_RELEASE_DELAY = 0.5
+local SUPPRESS_MAX_SECONDS = 25
 
 local BuildListMixin = {}
 
@@ -171,7 +175,13 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 	castWatcher:RegisterUnitEvent("UNIT_SPELLCAST_FAILED", "player")
 	castWatcher:RegisterUnitEvent("UNIT_SPELLCAST_FAILED_QUIET", "player")
 	castWatcher:RegisterUnitEvent("UNIT_SPELLCAST_STOP", "player")
-	castWatcher:SetScript("OnEvent", function(_, event, _, castGUID, spellID)
+	castWatcher:RegisterEvent("CONFIG_COMMIT_FAILED")
+	castWatcher:SetScript("OnEvent", function(_, event, ...)
+		if event == "CONFIG_COMMIT_FAILED" then
+			self:OnConfigCommitFailedEvent(...)
+			return
+		end
+		local _, castGUID, spellID = ...
 		self:OnTalentCastEvent(event, castGUID, spellID)
 	end)
 	hooksecurefunc(playerSpellsFrame, "UpdateSize", function() self:UpdateLayout() end)
@@ -604,6 +614,21 @@ function BuildListMixin:EditTarget(configID, entryKey, force)
 		-- Reopening the build of a failed change: it's about to be shown for real.
 		self:EndRestoreHold()
 		local previousSelection = talentsFrame.LoadSystem:GetSelectionID()
+		-- Reopening after a failed change: the tree usually still holds that build (staged),
+		-- so just mark it open instead of restaging, which would redraw the tree.
+		local restoreString = force and (importString or (not entryKey and ns.GetSavedLoadoutString(configID)))
+		if restoreString and talentsFrame:HasAnyConfigChanges() and self:LiveTreeMatchesString(restoreString) then
+			ns.Debug("restore: tree still shows the build", configID, entryKey)
+			self.stagedByLoad = false
+			self.editingConfigID = configID
+			self.editingEntry = entryKey
+			self.editsMade = false
+			talentsFrame.LoadSystem:SetSelectionID(configID)
+			talentsFrame.isConfigReadyToApply = false
+			talentsFrame:UpdateConfigButtonsState()
+			self:QueueRefresh()
+			return
+		end
 		-- Staged by the dropdown-style load (LoadConfig), not node by node: clear it before
 		-- staging a string. Anything else (a string staged here, edits) is diffed from as-is.
 		local hasPlainLoadStaged = self.editingConfigID ~= nil and self.stagedByLoad
@@ -921,6 +946,7 @@ end
 
 function BuildListMixin:RestoreAfterFailedCommit(appliedConfigID, specID, attempt, isFirstCheck)
 	local talentsFrame = self.talentsFrame
+	self:ReleaseBlizzardCommitFailed(isFirstCheck and SUPPRESS_RELEASE_DELAY or nil)
 	if not appliedConfigID or specID ~= self:GetSpecID() or talentsFrame:IsInspecting() then
 		return
 	end
@@ -981,16 +1007,19 @@ function BuildListMixin:GetReopenEntry(appliedConfigID, attempt)
 	return nil
 end
 
--- While a failed change is being restored, Blizzard first resets the tree (and the
--- dropdown) to the previous loadout, then the build that was being applied is reopened.
--- Keep the panel's "shown" marker on that build and the tree hidden through it, so the
--- previous build doesn't flash in between.
+-- While a failed change is being restored, the build that was being applied is reopened.
+-- Keep the panel's "shown" marker on it throughout, so the previous build's marker doesn't
+-- flash in between (and the tree hidden, if Blizzard resets it to the previous loadout).
 local RESTORE_HOLD_MAX_SECONDS = 3
 
 function BuildListMixin:BeginRestoreHold(configID, entryKey)
 	self.restoreShownTarget = { configID = configID, entryKey = entryKey }
-	self.treeHeld = true
-	self:HideTreeUntilSettled()
+	-- With Blizzard's reset handled here (SuppressBlizzardCommitFailed) the tree keeps the
+	-- cancelled build, so it stays visible. Otherwise hide it until that build is back.
+	if not self.commitFailedSuppressed then
+		self.treeHeld = true
+		self:HideTreeUntilSettled()
+	end
 	local hold = self.restoreShownTarget
 	C_Timer.After(RESTORE_HOLD_MAX_SECONDS, function()
 		if self.restoreShownTarget == hold then
@@ -1051,6 +1080,22 @@ function BuildListMixin:RepairAppliedLoadoutSave(configID)
 	C_ClassTalents.SaveConfig(configID)
 end
 
+-- Whether the live tree (with anything staged) has exactly a build string's talents.
+-- nil when it can't tell.
+function BuildListMixin:LiveTreeMatchesString(importString)
+	local io = self.talentsFrame
+	local ok, live = pcall(io.GetLoadoutExportString, io)
+	if not importString or not ok or not live or live == "" then
+		return nil
+	end
+	local expectedFingerprint = ns.FingerprintLoadoutString(io, importString)
+	local liveFingerprint = ns.FingerprintLoadoutString(io, live)
+	if not expectedFingerprint or not liveFingerprint then
+		return nil
+	end
+	return expectedFingerprint == liveFingerprint
+end
+
 -- Whether the live tree (with anything staged) holds the build the panel marks as shown.
 -- True when it can't tell, or while a load is waiting or the build has been edited.
 function BuildListMixin:TreeMatchesShownTarget()
@@ -1078,10 +1123,77 @@ function BuildListMixin:TreeMatchesShownTarget()
 	return true
 end
 
+-- While a change started from the panel is in progress, Blizzard's talent frame doesn't
+-- get CONFIG_COMMIT_FAILED; the panel handles it instead. Blizzard's handler resets the
+-- tree and dropdown to the previous loadout, which on a cancel flashes the old build
+-- before the panel reopens the cancelled one, and which the server also sends right after
+-- some successful changes. The panel does the rest of Blizzard's handling (ending the
+-- commit) and its own restore. Always handed back once the change is over.
+
+function BuildListMixin:SuppressBlizzardCommitFailed()
+	local talentsFrame = self.talentsFrame
+	self.suppressToken = (self.suppressToken or 0) + 1
+	local token = self.suppressToken
+	if not self.commitFailedSuppressed then
+		if not talentsFrame:IsEventRegistered(COMMIT_FAILED_EVENT) then
+			return -- not Blizzard's usual state; leave it alone
+		end
+		talentsFrame:UnregisterEvent(COMMIT_FAILED_EVENT)
+		self.commitFailedSuppressed = true
+		ns.Debug("handling CONFIG_COMMIT_FAILED for this change")
+	end
+	C_Timer.After(SUPPRESS_MAX_SECONDS, function()
+		if self.suppressToken == token then
+			self:ReleaseBlizzardCommitFailed()
+		end
+	end)
+end
+
+function BuildListMixin:ReleaseBlizzardCommitFailed(delay)
+	if not self.commitFailedSuppressed then
+		return
+	end
+	if delay then
+		-- The server can send CONFIG_COMMIT_FAILED just after a change completes; keep
+		-- handling it briefly.
+		local token = self.suppressToken
+		C_Timer.After(delay, function()
+			if self.suppressToken == token then
+				self:ReleaseBlizzardCommitFailed()
+			end
+		end)
+		return
+	end
+	self.suppressToken = (self.suppressToken or 0) + 1
+	self.commitFailedSuppressed = false
+	if not self.talentsFrame:IsEventRegistered(COMMIT_FAILED_EVENT) then
+		self.talentsFrame:RegisterEvent(COMMIT_FAILED_EVENT)
+	end
+end
+
+function BuildListMixin:OnConfigCommitFailedEvent(configID)
+	if not self.commitFailedSuppressed then
+		return -- Blizzard's frame handles it
+	end
+	local talentsFrame = self.talentsFrame
+	if self.commitCastResult == "succeeded" then
+		ns.Debug("CONFIG_COMMIT_FAILED after a successful cast; ignored", configID)
+		return
+	end
+	-- Blizzard's base handling, without the class talent frame's reset to the previous
+	-- loadout (the panel restores instead).
+	if talentsFrame:IsCommitInProgress() then
+		ns.Debug("CONFIG_COMMIT_FAILED handled without Blizzard's reset", configID)
+		talentsFrame:SetCommitStarted(nil, TalentFrameBaseMixin.CommitUpdateReasons.CommitFailed)
+		talentsFrame:UpdateTreeCurrencyInfo()
+	end
+end
+
 -- Remember which loadout a commit is saving into. The talent-change cast's result
 -- (OnTalentCastEvent), or Blizzard's success for instant changes, finishes it; this
 -- watcher only times out a change that never reports back.
 function BuildListMixin:SetPendingApply(configID)
+	self:SuppressBlizzardCommitFailed()
 	self.pendingApplyConfigID = configID
 	self.pendingApplyTime = GetTime()
 	local token = self:NextActionToken()
@@ -1132,6 +1244,7 @@ end
 -- shows next time, and the panel's gold bar) and make sure it's selected in the dropdown.
 -- Then re-check a few times, since Blizzard may reset the selection after the cast ends.
 function BuildListMixin:FinishPendingApply()
+	self:ReleaseBlizzardCommitFailed(SUPPRESS_RELEASE_DELAY)
 	self.commitAttempt = nil
 	local configID = self.pendingApplyConfigID
 	local isFresh = self.pendingApplyTime and (GetTime() - self.pendingApplyTime) <= PENDING_APPLY_SECONDS
@@ -1265,6 +1378,7 @@ function BuildListMixin:LoadAndApplyLoadout(configID, entryKey)
 		self.pendingActiveRestore = nil
 		self.editingConfigID = nil
 		self.pendingApplyConfigID = nil
+		self:ReleaseBlizzardCommitFailed()
 		if self.pendingApplyTicker then
 			self.pendingApplyTicker:Cancel()
 			self.pendingApplyTicker = nil
