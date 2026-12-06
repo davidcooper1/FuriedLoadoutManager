@@ -83,7 +83,7 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 	title:SetPoint("TOPLEFT", 10, TITLE_TOP_OFFSET)
 	title:SetPoint("TOPRIGHT", -10, TITLE_TOP_OFFSET)
 	title:SetJustifyH("LEFT")
-	title:SetText("Talent Builds")
+	title:SetText("Loadouts")
 	self.Title = title
 
 	local divider = self:CreateTexture(nil, "ARTWORK")
@@ -1687,12 +1687,9 @@ function BuildListMixin:Refresh()
 	self.listSignature = signature
 
 	local dataProvider = CreateDataProvider()
-	if #rows > 0 then
-		dataProvider:Insert({ isHeader = true, text = "Loadouts" })
-		for _, elementData in ipairs(rows) do
-			UpdateState(elementData)
-			dataProvider:Insert(elementData)
-		end
+	for _, elementData in ipairs(rows) do
+		UpdateState(elementData)
+		dataProvider:Insert(elementData)
 	end
 
 	self.ScrollBox:SetDataProvider(dataProvider, ScrollBoxConstants.RetainScrollPosition)
