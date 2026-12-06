@@ -500,6 +500,9 @@ function BuildListMixin:EditTarget(configID, entryKey)
 
 	local function Stage(attempt)
 		local previousSelection = talentsFrame.LoadSystem:GetSelectionID()
+		-- Staged by the dropdown-style load (LoadConfig), not node by node: clear it before
+		-- staging a string. Anything else (a string staged here, edits) is diffed from as-is.
+		local hasPlainLoadStaged = self.editingConfigID ~= nil and self.editingEntry == nil
 		self.editingConfigID = configID
 		self.editingEntry = entryKey
 		self.editsMade = false
@@ -508,12 +511,13 @@ function BuildListMixin:EditTarget(configID, entryKey)
 
 		local loadSuccess, changeError, canRetry
 		if importString then
-			if talentsFrame:HasAnyConfigChanges() then
+			if hasPlainLoadStaged and talentsFrame:HasAnyConfigChanges() then
 				talentsFrame:RollbackConfig()
 			end
-			loadSuccess, changeError = ns.StageLoadoutString(talentsFrame, importString)
+			loadSuccess, changeError = self:RunTalentBatch(function()
+				return ns.StageLoadoutString(talentsFrame, importString)
+			end)
 			talentsFrame.isConfigReadyToApply = false
-			talentsFrame:UpdateTreeCurrencyInfo()
 			talentsFrame:UpdateConfigButtonsState()
 			canRetry = false -- a string that can't be staged won't succeed on retry
 		else
@@ -558,6 +562,37 @@ function BuildListMixin:EditTarget(configID, entryKey)
 	self:ConfirmDiscardChanges(function()
 		self:QueueLoad(configID, entryKey, function() Stage(0) end)
 	end, Cancel)
+end
+
+-- Run many talent operations at once. Blizzard's talent frame redraws every talent
+-- button on each TRAIT_TREE_CURRENCY_INFO_UPDATED (one per purchase/refund), which makes
+-- staging a build very slow; node updates are already batched to the next frame. So stop
+-- listening to that event while the batch runs, then refresh once. Always restored.
+function BuildListMixin:RunTalentBatch(func)
+	local talentsFrame = self.talentsFrame
+	local event = "TRAIT_TREE_CURRENCY_INFO_UPDATED"
+	local wasRegistered = talentsFrame:IsEventRegistered(event)
+	if wasRegistered then
+		talentsFrame:UnregisterEvent(event)
+	end
+
+	local ok, result, message = pcall(func)
+
+	local function Restore()
+		-- Blizzard registers this while the frame is visible (OnShow/OnHide); match that.
+		if wasRegistered and talentsFrame:IsVisible() and not talentsFrame:IsEventRegistered(event) then
+			talentsFrame:RegisterEvent(event)
+		end
+		talentsFrame:UpdateTreeCurrencyInfo()
+	end
+	-- Now, and again next frame in case any of the batch's events are delivered late.
+	talentsFrame:UpdateTreeCurrencyInfo()
+	RunNextFrame(Restore)
+
+	if not ok then
+		return false, tostring(result)
+	end
+	return result, message
 end
 
 -- True while a talent change (commit / cast bar) is in progress. The panel ignores

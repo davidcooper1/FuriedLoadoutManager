@@ -20,10 +20,26 @@ end
 
 -- Returns { specID, treeID, entries = { [nodeID] = { ranks, entryID, nodeType, posX, posY } } }
 -- or nil, errorText.
+-- Parsing walks every node of the tree, so results are cached per string (strings are
+-- immutable). Callers must not modify the returned table.
+local parseCache = {}
+
 function ns.ParseLoadoutString(io, importString)
 	if not importString or importString == "" then
 		return nil, "Empty talent string."
 	end
+	local cached = parseCache[importString]
+	if cached then
+		return cached
+	end
+	local parsed, parseError = ns.ParseLoadoutStringUncached(io, importString)
+	if parsed then
+		parseCache[importString] = parsed
+	end
+	return parsed, parseError
+end
+
+function ns.ParseLoadoutStringUncached(io, importString)
 	local importStream = ExportUtil.MakeImportDataStream(importString)
 	local headerValid, serializationVersion, specID = io:ReadLoadoutHeader(importStream)
 	if not headerValid then
@@ -91,23 +107,170 @@ function ns.FingerprintLoadoutString(io, importString)
 	return fingerprint
 end
 
+local function TargetRanks(entry)
+	return entry and entry.ranks or 0
+end
+
+local function IsChoiceNode(nodeInfo)
+	return #nodeInfo.entryIDs > 1
+end
+
 local function IsEntryDone(nodeInfo, entry)
 	local ranks = math.max(nodeInfo.ranksPurchased or 0, nodeInfo.activeRank or 0)
 	if ranks < entry.ranks then
 		return false
 	end
-	if entry.entryID and #nodeInfo.entryIDs > 1 then
+	if entry.entryID and IsChoiceNode(nodeInfo) then
 		return nodeInfo.activeEntry ~= nil and nodeInfo.activeEntry.entryID == entry.entryID
 	end
 	return true
 end
 
--- Stage a talent string onto the live (active) config as pending changes: reset the
--- tree, then buy every node of the build. Nodes are bought top to bottom, the hero
--- tree choice first, in repeated passes so prerequisites and gates are met.
--- Returns true, or false and an error message (the caller should roll back).
+-- Buy one target node toward its target ranks / choice. Returns true if anything changed.
+local function TryPurchase(configID, nodeID, entry)
+	local progress = false
+	local nodeInfo = C_Traits.GetNodeInfo(configID, nodeID)
+	if IsEntryDone(nodeInfo, entry) then
+		return false
+	end
+	if entry.entryID and IsChoiceNode(nodeInfo) then
+		local current = nodeInfo.activeEntry and nodeInfo.activeEntry.entryID
+		if current ~= entry.entryID or (nodeInfo.ranksPurchased or 0) == 0 then
+			if C_Traits.SetSelection(configID, nodeID, entry.entryID) then
+				progress = true
+			end
+		end
+		nodeInfo = C_Traits.GetNodeInfo(configID, nodeID)
+	end
+	while not IsEntryDone(nodeInfo, entry) and C_Traits.PurchaseRank(configID, nodeID) do
+		progress = true
+		nodeInfo = C_Traits.GetNodeInfo(configID, nodeID)
+	end
+	return progress
+end
+
+-- Refund one node down to its target ranks (0 if it isn't in the build).
+local function TryRefund(configID, nodeID, entry)
+	local progress = false
+	local want = TargetRanks(entry)
+	local nodeInfo = C_Traits.GetNodeInfo(configID, nodeID)
+	while (nodeInfo.ranksPurchased or 0) > want do
+		if C_Traits.RefundRank(configID, nodeID) then
+			progress = true
+		elseif want == 0 and IsChoiceNode(nodeInfo) and select(2, pcall(C_Traits.SetSelection, configID, nodeID, nil)) then
+			-- Clearing a choice node; protected in case this API rejects a nil entry.
+			progress = true
+		else
+			break
+		end
+		nodeInfo = C_Traits.GetNodeInfo(configID, nodeID)
+	end
+	return progress
+end
+
+local function SortTopDown(a, b)
+	if a.posY ~= b.posY then
+		return a.posY < b.posY
+	end
+	return a.posX < b.posX
+end
+
 local MAX_PASSES = 30
 
+-- Change only what differs between the live tree and the build: refund nodes it doesn't
+-- use (bottom-up, so dependents go first) and buy the ones it's missing (top-down), in
+-- repeated passes so gates and point limits sort themselves out. Swapping between
+-- variations of one loadout usually touches only a few nodes this way.
+-- Returns true when the live tree matches the build exactly.
+local function StageByDiff(configID, treeID, parsed)
+	local nodes = {}
+	for _, nodeID in ipairs(C_Traits.GetTreeNodes(treeID)) do
+		local nodeInfo = C_Traits.GetNodeInfo(configID, nodeID)
+		if nodeInfo and nodeInfo.ID ~= 0 then
+			local entry = parsed.entries[nodeID]
+			if entry or (nodeInfo.ranksPurchased or 0) > 0 then
+				-- A different hero tree means refunding/rebuilding a whole sub tree; leave that
+				-- to the full reset path.
+				if nodeInfo.type == Enum.TraitNodeType.SubTreeSelection and entry and entry.entryID
+					and nodeInfo.activeEntry and nodeInfo.activeEntry.entryID ~= entry.entryID then
+					return false
+				end
+				table.insert(nodes, { nodeID = nodeID, entry = entry, posX = nodeInfo.posX, posY = nodeInfo.posY })
+			end
+		end
+	end
+	table.sort(nodes, SortTopDown)
+
+	for _ = 1, MAX_PASSES do
+		local progress = false
+		for index = #nodes, 1, -1 do
+			if TryRefund(configID, nodes[index].nodeID, nodes[index].entry) then
+				progress = true
+			end
+		end
+		for _, node in ipairs(nodes) do
+			if node.entry and TryPurchase(configID, node.nodeID, node.entry) then
+				progress = true
+			end
+		end
+		if not progress then
+			break
+		end
+	end
+
+	for _, node in ipairs(nodes) do
+		local nodeInfo = C_Traits.GetNodeInfo(configID, node.nodeID)
+		if (nodeInfo.ranksPurchased or 0) > TargetRanks(node.entry) then
+			return false
+		end
+		if node.entry and not IsEntryDone(nodeInfo, node.entry) then
+			return false
+		end
+	end
+	return true
+end
+
+-- Reset the tree and buy every node of the build, hero tree choice first, then top to bottom.
+local function StageByReset(configID, treeID, parsed)
+	-- (Can report failure when nothing is purchased; the purchase passes below verify anyway.)
+	C_Traits.ResetTree(configID, treeID)
+
+	local ordered = {}
+	for nodeID, entry in pairs(parsed.entries) do
+		table.insert(ordered, { nodeID = nodeID, entry = entry, posX = entry.posX, posY = entry.posY,
+			isHero = entry.nodeType == Enum.TraitNodeType.SubTreeSelection })
+	end
+	table.sort(ordered, function(a, b)
+		if a.isHero ~= b.isHero then
+			return a.isHero
+		end
+		return SortTopDown(a, b)
+	end)
+
+	local remaining = #ordered
+	for _ = 1, MAX_PASSES do
+		local progress = false
+		for _, node in ipairs(ordered) do
+			if not node.done then
+				if TryPurchase(configID, node.nodeID, node.entry) then
+					progress = true
+				end
+				if IsEntryDone(C_Traits.GetNodeInfo(configID, node.nodeID), node.entry) then
+					node.done = true
+					remaining = remaining - 1
+				end
+			end
+		end
+		if remaining == 0 or not progress then
+			break
+		end
+	end
+	return remaining == 0
+end
+
+-- Stage a talent string onto the live (active) config as pending changes.
+-- Tries the minimal diff from what the tree shows now; falls back to reset + rebuild.
+-- Returns true, or false and an error message (the caller should roll back).
 function ns.StageLoadoutString(io, importString)
 	local parsed, parseError = ns.ParseLoadoutString(io, importString)
 	if not parsed then
@@ -122,66 +285,11 @@ function ns.StageLoadoutString(io, importString)
 		return false, "Talent data isn't available yet."
 	end
 
-	-- (Can report failure when nothing is purchased; the purchase passes below verify anyway.)
-	C_Traits.ResetTree(configID, parsed.treeID)
-
-	local ordered = {}
-	for nodeID, entry in pairs(parsed.entries) do
-		entry.nodeID = nodeID
-		table.insert(ordered, entry)
+	if StageByDiff(configID, parsed.treeID, parsed) then
+		return true
 	end
-	local subTreeType = Enum.TraitNodeType.SubTreeSelection
-	table.sort(ordered, function(a, b)
-		local aHero = a.nodeType == subTreeType
-		local bHero = b.nodeType == subTreeType
-		if aHero ~= bHero then
-			return aHero
-		end
-		if a.posY ~= b.posY then
-			return a.posY < b.posY
-		end
-		return a.posX < b.posX
-	end)
-
-	local remaining = #ordered
-	for _ = 1, MAX_PASSES do
-		local progress = false
-		for _, entry in ipairs(ordered) do
-			if not entry.done then
-				local nodeID = entry.nodeID
-				local nodeInfo = C_Traits.GetNodeInfo(configID, nodeID)
-				if IsEntryDone(nodeInfo, entry) then
-					entry.done = true
-				else
-					if entry.entryID and #nodeInfo.entryIDs > 1 then
-						local current = nodeInfo.activeEntry and nodeInfo.activeEntry.entryID
-						if current ~= entry.entryID or (nodeInfo.ranksPurchased or 0) == 0 then
-							if C_Traits.SetSelection(configID, nodeID, entry.entryID) then
-								progress = true
-							end
-						end
-					end
-					nodeInfo = C_Traits.GetNodeInfo(configID, nodeID)
-					while not IsEntryDone(nodeInfo, entry) and C_Traits.PurchaseRank(configID, nodeID) do
-						progress = true
-						nodeInfo = C_Traits.GetNodeInfo(configID, nodeID)
-					end
-					if IsEntryDone(nodeInfo, entry) then
-						entry.done = true
-					end
-				end
-				if entry.done then
-					remaining = remaining - 1
-				end
-			end
-		end
-		if remaining == 0 or not progress then
-			break
-		end
+	if StageByReset(configID, parsed.treeID, parsed) then
+		return true
 	end
-
-	if remaining > 0 then
-		return false, "Couldn't load every talent in this build (it may be from before a talent update)."
-	end
-	return true
+	return false, "Couldn't load every talent in this build (it may be from before a talent update)."
 end
