@@ -125,6 +125,69 @@ end
 
 local dialog
 
+-- Import text box with its check result underneath, as used by both dialogs.
+-- dialog:UpdateState() runs as the text changes; Enter accepts, Escape cancels.
+local function CreateImportControl(dialog, content)
+	local control = CreateFrame("Frame", nil, dialog)
+	control:SetHeight(IMPORT_BOX_HEIGHT + 60)
+	local label = control:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+	label:SetPoint("TOPLEFT")
+	label:SetText(L.importLabel)
+	local input = CreateFrame("ScrollFrame", nil, control, "FuriedLoadoutManagerImportInputTemplate")
+	input:SetPoint("TOPLEFT", label, "BOTTOMLEFT", 6, -10)
+	input:SetPoint("RIGHT", control, "RIGHT", -6, 0)
+	input:SetHeight(IMPORT_BOX_HEIGHT)
+	input.EditBox:SetWidth(content:GetWidth() > 0 and content:GetWidth() - 30 or 350)
+	input:HookScript("OnSizeChanged", function(frame, width)
+		frame.EditBox:SetWidth(width - 18)
+	end)
+	local editBox = input.EditBox
+	editBox:HookScript("OnTextChanged", function() dialog:UpdateState() end)
+	editBox:SetScript("OnEnterPressed", function() dialog:OnAccept() end)
+	editBox:SetScript("OnEscapePressed", function() dialog:OnCancel() end)
+	control.EditBox = editBox
+
+	local status = control:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+	status:SetPoint("TOPLEFT", input, "BOTTOMLEFT", -6, -10)
+	status:SetPoint("RIGHT", control, "RIGHT")
+	status:SetJustifyH("LEFT")
+	status:SetJustifyV("TOP")
+	status:SetHeight(28)
+	control.Status = status
+	return control
+end
+
+-- Check the control's text and show the result: status ("empty", "error", "warning",
+-- "ok"), and why it can't be used (or nil).
+local function UpdateImportControl(control, io)
+	local status, message = ns.ValidateImportString(io, control.EditBox:GetText())
+	if status == "empty" then
+		control.Status:SetText("")
+		return status, L.needImport
+	elseif status == "error" then
+		control.Status:SetText(RED_FONT_COLOR:WrapTextInColorCode(message))
+		return status, L.fixImport
+	elseif status == "warning" then
+		control.Status:SetText(NORMAL_FONT_COLOR:WrapTextInColorCode(message))
+	else
+		control.Status:SetText(GREEN_FONT_COLOR:WrapTextInColorCode(message))
+	end
+	return status, nil
+end
+
+-- A Save/Import-style button whose tooltip says why it's disabled.
+local function SetupAcceptButton(button)
+	button:SetMotionScriptsWhileDisabled(true)
+	button:SetScript("OnEnter", function(self)
+		if not self:IsEnabled() and self.disabledReason then
+			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+			GameTooltip_AddErrorLine(GameTooltip, self.disabledReason)
+			GameTooltip:Show()
+		end
+	end)
+	button:SetScript("OnLeave", GameTooltip_Hide)
+end
+
 local function CreateRadio(parent, label)
 	local radio = CreateFrame("CheckButton", nil, parent)
 	radio:SetSize(16, 16)
@@ -192,35 +255,10 @@ function DialogMixin:Init(panel)
 	self.CopyHint = copyHint
 
 	-- Import text (only in Import mode)
-	local importControl = CreateFrame("Frame", nil, self)
+	local importControl = CreateImportControl(self, content)
 	importControl:SetPoint("TOPLEFT", copyRadio, "BOTTOMLEFT", 0, -10)
 	importControl:SetPoint("RIGHT", content, "RIGHT")
-	importControl:SetHeight(IMPORT_BOX_HEIGHT + 60)
 	self.ImportControl = importControl
-	local importLabel = importControl:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-	importLabel:SetPoint("TOPLEFT")
-	importLabel:SetText(L.importLabel)
-	local input = CreateFrame("ScrollFrame", nil, importControl, "FuriedLoadoutManagerImportInputTemplate")
-	input:SetPoint("TOPLEFT", importLabel, "BOTTOMLEFT", 6, -10)
-	input:SetPoint("RIGHT", importControl, "RIGHT", -6, 0)
-	input:SetHeight(IMPORT_BOX_HEIGHT)
-	input.EditBox:SetWidth(content:GetWidth() > 0 and content:GetWidth() - 30 or 350)
-	self.ImportInput = input
-	local importBox = input.EditBox
-	importBox:HookScript("OnTextChanged", function() self:UpdateState() end)
-	importBox:SetScript("OnEnterPressed", function() self:OnAccept() end)
-	importBox:SetScript("OnEscapePressed", function() self:OnCancel() end)
-	input:HookScript("OnSizeChanged", function(frame, width)
-		frame.EditBox:SetWidth(width - 18)
-	end)
-
-	local status = importControl:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-	status:SetPoint("TOPLEFT", input, "BOTTOMLEFT", -6, -10)
-	status:SetPoint("RIGHT", importControl, "RIGHT")
-	status:SetJustifyH("LEFT")
-	status:SetJustifyV("TOP")
-	status:SetHeight(28)
-	self.Status = status
 
 	-- Can't create more loadouts / busy
 	local blocked = self:CreateFontString(nil, "ARTWORK", "GameFontRedSmall")
@@ -234,15 +272,7 @@ function DialogMixin:Init(panel)
 	accept:SetPoint("BOTTOMRIGHT", content, "BOTTOM", -5, 0)
 	accept:SetText(SAVE)
 	SetButtonClick(accept, function() self:OnAccept() end)
-	accept:SetMotionScriptsWhileDisabled(true)
-	accept:SetScript("OnEnter", function(button)
-		if not button:IsEnabled() and button.disabledReason then
-			GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
-			GameTooltip_AddErrorLine(GameTooltip, button.disabledReason)
-			GameTooltip:Show()
-		end
-	end)
-	accept:SetScript("OnLeave", GameTooltip_Hide)
+	SetupAcceptButton(accept)
 	self.AcceptButton = accept
 	local cancel = CreateFrame("Button", nil, self, "ClassTalentLoadoutDialogButtonTemplate")
 	cancel:SetPoint("BOTTOMLEFT", content, "BOTTOM", 5, 0)
@@ -262,7 +292,7 @@ function DialogMixin:SetMode(mode)
 	self.CopyHint:SetShown(mode == MODE_COPY)
 	self.ImportControl:SetShown(mode == MODE_IMPORT)
 	if mode == MODE_IMPORT then
-		self.ImportInput.EditBox:SetFocus()
+		self.ImportControl.EditBox:SetFocus()
 	else
 		self.NameControl.EditBox:SetFocus()
 	end
@@ -287,19 +317,8 @@ function DialogMixin:UpdateState()
 	self.Blocked:SetShown(blocked ~= nil)
 
 	if self.mode == MODE_IMPORT then
-		local status, message = ns.ValidateImportString(self.io, self.ImportInput.EditBox:GetText())
-		self.importStatus = status
-		if status == "empty" then
-			self.Status:SetText("")
-			reason = L.needImport
-		elseif status == "error" then
-			self.Status:SetText(RED_FONT_COLOR:WrapTextInColorCode(message))
-			reason = L.fixImport
-		elseif status == "warning" then
-			self.Status:SetText(NORMAL_FONT_COLOR:WrapTextInColorCode(message))
-		else
-			self.Status:SetText(GREEN_FONT_COLOR:WrapTextInColorCode(message))
-		end
+		local _, importReason = UpdateImportControl(self.ImportControl, self.io)
+		reason = importReason
 	end
 	if not UserEditBoxNonEmpty(self.NameControl.EditBox) then
 		reason = reason or L.needName
@@ -317,7 +336,7 @@ end
 
 function DialogMixin:Open()
 	self.NameControl.EditBox:SetText("")
-	self.ImportInput.EditBox:SetText("")
+	self.ImportControl.EditBox:SetText("")
 	self:RegisterEvent("TRAIT_CONFIG_LIST_UPDATED")
 	self:RegisterEvent("TRAIT_CONFIG_CREATED")
 	self:RegisterEvent("TRAIT_CONFIG_DELETED")
@@ -330,7 +349,7 @@ end
 function DialogMixin:OnHidden()
 	self:UnregisterAllEvents()
 	self.NameControl.EditBox:ClearFocus()
-	self.ImportInput.EditBox:ClearFocus()
+	self.ImportControl.EditBox:ClearFocus()
 end
 
 function DialogMixin:OnCancel()
@@ -346,7 +365,7 @@ function DialogMixin:OnAccept()
 	local name = strtrim(self.NameControl.EditBox:GetText())
 	local importText
 	if self.mode == MODE_IMPORT then
-		importText = strtrim(self.ImportInput.EditBox:GetText())
+		importText = strtrim(self.ImportControl.EditBox:GetText())
 	else
 		-- The tree as shown, including a previewed build that isn't applied.
 		local ok, exported = pcall(io.GetLoadoutExportString, io)
@@ -375,4 +394,196 @@ function ns.ShowNewLoadoutDialog(panel)
 		StaticPopupSpecial_Hide(dialog)
 	end
 	dialog:Open()
+end
+
+--------------------------------------------------------------------------------
+-- Import Loadout: stage a pasted build onto the talent tree as pending edits (to the
+-- build shown), without saving; Apply Changes saves it, as for any edit.
+--------------------------------------------------------------------------------
+
+local IMPORT_DIALOG_HEIGHT = 255
+
+L.importTitle = "Import Loadout"
+L.importButton = HUD_CLASS_TALENTS_IMPORT_LOADOUT_ACCEPT_BUTTON or "Import"
+
+local importDialog
+
+local ImportDialogMixin = {}
+
+function ImportDialogMixin:Init(panel)
+	self.panel = panel
+	self.io = panel.talentsFrame
+	self.exclusive = true
+	self:SetSize(DIALOG_WIDTH, IMPORT_DIALOG_HEIGHT)
+	self.Title:SetText(L.importTitle)
+	local content = self.ContentArea
+
+	local importControl = CreateImportControl(self, content)
+	importControl:SetPoint("TOPLEFT", content, "TOPLEFT")
+	importControl:SetPoint("RIGHT", content, "RIGHT")
+	self.ImportControl = importControl
+
+	local blocked = self:CreateFontString(nil, "ARTWORK", "GameFontRedSmall")
+	blocked:SetPoint("BOTTOMLEFT", content, "BOTTOMLEFT", 0, 30)
+	blocked:SetPoint("RIGHT", content, "RIGHT")
+	blocked:SetJustifyH("CENTER")
+	self.Blocked = blocked
+
+	local accept = CreateFrame("Button", nil, self, "ClassTalentLoadoutDialogButtonTemplate")
+	accept:SetPoint("BOTTOMRIGHT", content, "BOTTOM", -5, 0)
+	accept:SetText(L.importButton)
+	SetButtonClick(accept, function() self:OnAccept() end)
+	SetupAcceptButton(accept)
+	self.AcceptButton = accept
+	local cancel = CreateFrame("Button", nil, self, "ClassTalentLoadoutDialogButtonTemplate")
+	cancel:SetPoint("BOTTOMLEFT", content, "BOTTOM", 5, 0)
+	cancel:SetText(CANCEL)
+	SetButtonClick(cancel, function() self:OnCancel() end)
+
+	self:SetScript("OnHide", function()
+		self:UnregisterAllEvents()
+		self.ImportControl.EditBox:ClearFocus()
+	end)
+	self:SetScript("OnEvent", function() self:UpdateState() end)
+end
+
+function ImportDialogMixin:UpdateState()
+	local blocked = self.panel:IsChangingTalents() and L.busy or nil
+	self.Blocked:SetText(blocked or "")
+	self.Blocked:SetShown(blocked ~= nil)
+	local _, reason = UpdateImportControl(self.ImportControl, self.io)
+	reason = blocked or reason
+	self.AcceptButton:SetEnabled(reason == nil)
+	self.AcceptButton.disabledReason = reason
+	self:SetHeight(IMPORT_DIALOG_HEIGHT + (blocked and LIMIT_LINE_HEIGHT or 0))
+end
+
+function ImportDialogMixin:Open()
+	self.ImportControl.EditBox:SetText("")
+	self:RegisterUnitEvent("UNIT_SPELLCAST_START", "player")
+	self:RegisterUnitEvent("UNIT_SPELLCAST_STOP", "player")
+	StaticPopupSpecial_Show(self)
+	self.ImportControl.EditBox:SetFocus()
+	self:UpdateState()
+end
+
+function ImportDialogMixin:OnCancel()
+	StaticPopupSpecial_Hide(self)
+end
+
+function ImportDialogMixin:OnAccept()
+	self:UpdateState()
+	if not self.AcceptButton:IsEnabled() then
+		return
+	end
+	local importText = strtrim(self.ImportControl.EditBox:GetText())
+	if self.panel:StageImportedBuild(importText) then
+		StaticPopupSpecial_Hide(self)
+	end
+end
+
+function ns.ShowImportDialog(panel)
+	if not importDialog then
+		importDialog = CreateFrame("Frame", nil, UIParent, "ClassTalentLoadoutDialogTemplate")
+		importDialog:Hide()
+		Mixin(importDialog, ImportDialogMixin)
+		importDialog:Init(panel)
+	end
+	if importDialog:IsShown() then
+		StaticPopupSpecial_Hide(importDialog)
+	end
+	importDialog:Open()
+end
+
+--------------------------------------------------------------------------------
+-- Copy: the talent tree as shown, as an export string. Blizzard's talent window copies
+-- it straight to the clipboard (CopyToClipboard), but only Blizzard's own code may call
+-- that; addons can't. So the string is shown selected, ready for Ctrl+C, and the dialog
+-- closes with Blizzard's "copied" chat message once it's copied.
+--------------------------------------------------------------------------------
+
+local COPY_DIALOG_HEIGHT = 150
+
+L.copyTitle = "Copy Loadout"
+L.copyLabel = "Press Ctrl+C to copy the loadout's import string."
+
+local copyDialog
+
+local CopyDialogMixin = {}
+
+function CopyDialogMixin:Init()
+	self.exclusive = true
+	self:SetSize(DIALOG_WIDTH, COPY_DIALOG_HEIGHT)
+	self.Title:SetText(L.copyTitle)
+	local content = self.ContentArea
+
+	local label = self:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+	label:SetPoint("TOPLEFT", content, "TOPLEFT")
+	label:SetPoint("RIGHT", content, "RIGHT")
+	label:SetJustifyH("LEFT")
+	label:SetText(L.copyLabel)
+
+	local editBox = CreateFrame("EditBox", nil, self, "InputBoxTemplate")
+	editBox:SetPoint("TOPLEFT", label, "BOTTOMLEFT", 6, -8)
+	editBox:SetPoint("RIGHT", content, "RIGHT")
+	editBox:SetHeight(32)
+	editBox:SetAutoFocus(false)
+	editBox:SetMaxLetters(0)
+	editBox:SetFontObject("ChatFontNormal")
+	-- Read-only: any typing puts the string back, selected.
+	editBox:SetScript("OnTextChanged", function(box, userInput)
+		if userInput then
+			box:SetText(self.text or "")
+			box:HighlightText()
+		end
+	end)
+	editBox:SetScript("OnEditFocusGained", function(box) box:HighlightText() end)
+	editBox:SetScript("OnMouseUp", function(box) box:HighlightText() end)
+	editBox:SetScript("OnEscapePressed", function() self:OnCancel() end)
+	editBox:SetScript("OnEnterPressed", function() self:OnCancel() end)
+	editBox:SetScript("OnKeyDown", function(_, key)
+		if key == "C" and IsControlKeyDown() then
+			-- Let the edit box copy first, then close.
+			RunNextFrame(function()
+				if self:IsShown() then
+					ChatFrameUtil.DisplaySystemMessageInPrimary(TALENT_FRAME_EXPORT_TEXT)
+					StaticPopupSpecial_Hide(self)
+				end
+			end)
+		end
+	end)
+	self.EditBox = editBox
+
+	local close = CreateFrame("Button", nil, self, "ClassTalentLoadoutDialogButtonTemplate")
+	close:SetPoint("BOTTOM", content, "BOTTOM", 0, 0)
+	close:SetText(CLOSE)
+	SetButtonClick(close, function() self:OnCancel() end)
+
+	self:SetScript("OnHide", function() self.EditBox:ClearFocus() end)
+end
+
+function CopyDialogMixin:Open(text)
+	self.text = text
+	StaticPopupSpecial_Show(self)
+	self.EditBox:SetText(text)
+	self.EditBox:SetCursorPosition(0)
+	self.EditBox:SetFocus()
+	self.EditBox:HighlightText()
+end
+
+function CopyDialogMixin:OnCancel()
+	StaticPopupSpecial_Hide(self)
+end
+
+function ns.ShowCopyDialog(text)
+	if not copyDialog then
+		copyDialog = CreateFrame("Frame", nil, UIParent, "ClassTalentLoadoutDialogTemplate")
+		copyDialog:Hide()
+		Mixin(copyDialog, CopyDialogMixin)
+		copyDialog:Init()
+	end
+	if copyDialog:IsShown() then
+		StaticPopupSpecial_Hide(copyDialog)
+	end
+	copyDialog:Open(text)
 end

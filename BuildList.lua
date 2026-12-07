@@ -60,6 +60,7 @@ local ACCENT_TINT_ALPHA = 0.15
 -- Text sizes: Blizzard's font objects' faces, a little larger than their "Small" sizes for
 -- legibility. Rows match the loadout dropdown's text; the title is a step above.
 local ROW_FONT_SIZE = 12
+local BOTTOM_ICON_SIZE = 18
 local TITLE_FONT_SIZE = 14
 local HINT_FONT_SIZE = 11
 
@@ -119,7 +120,7 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 	-- "+ New Loadout" at the bottom, under a line like the title's.
 	local newButton = CreateFrame("Button", nil, self, "FuriedLoadoutManagerNewLoadoutButtonTemplate")
 	newButton:SetPoint("BOTTOMLEFT", self, "BOTTOMLEFT", 6, 6)
-	newButton:SetPoint("BOTTOMRIGHT", self, "BOTTOMRIGHT", -6, 6)
+	newButton:SetPoint("BOTTOMRIGHT", self, "BOTTOMRIGHT", -(6 + 2 * BOTTOM_ICON_SIZE + 12), 6)
 	newButton.Text:SetText(TALENT_FRAME_DROP_DOWN_NEW_LOADOUT or "New Loadout")
 	newButton:SetMotionScriptsWhileDisabled(true)
 	newButton:SetScript("OnClick", function()
@@ -138,9 +139,23 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 	newButton:SetScript("OnLeave", GameTooltip_Hide)
 	self.NewLoadoutButton = newButton
 
+	-- Import (to the tree, as edits) and Copy (the tree's import string), right of it.
+	local copyButton = self:CreateBottomIconButton("Clipboard", "Copy Loadout",
+		"Copy the import string of the talents shown in the tree.", function()
+			self:CopyShownBuild()
+		end)
+	copyButton:SetPoint("BOTTOMRIGHT", self, "BOTTOMRIGHT", -8, 6 + (24 - BOTTOM_ICON_SIZE) / 2)
+	self.CopyButton = copyButton
+	local importButton = self:CreateBottomIconButton("Import", "Import Loadout",
+		"Load an import string into the talent tree as unsaved changes.", function()
+			ns.ShowImportDialog(self)
+		end)
+	importButton:SetPoint("RIGHT", copyButton, "LEFT", -4, 0)
+	self.ImportButton = importButton
+
 	local bottomDivider = self:CreateTexture(nil, "ARTWORK")
 	bottomDivider:SetPoint("BOTTOMLEFT", newButton, "TOPLEFT", 4, 4)
-	bottomDivider:SetPoint("BOTTOMRIGHT", newButton, "TOPRIGHT", -4, 4)
+	bottomDivider:SetPoint("BOTTOMRIGHT", self, "BOTTOMRIGHT", -10, 6 + 24 + 4)
 	bottomDivider:SetHeight(1)
 	self.BottomDivider = bottomDivider
 	if self.accent then
@@ -1628,6 +1643,71 @@ function BuildListMixin:ReconcileRecords(specID, loadouts)
 	end
 end
 
+-- A small icon button for the panel's bottom bar, like the rows' hover buttons: grey,
+-- gold on hover (Media/<name>.tga and <name>-Disabled.tga).
+function BuildListMixin:CreateBottomIconButton(mediaName, title, text, onClick)
+	local button = CreateFrame("Button", nil, self)
+	button:SetSize(BOTTOM_ICON_SIZE, BOTTOM_ICON_SIZE)
+	local media = "Interface\\AddOns\\FuriedLoadoutManager\\Media\\"
+	button:SetNormalTexture(media .. mediaName .. "-Disabled")
+	button:SetHighlightTexture(media .. mediaName, "BLEND")
+	button:SetDisabledTexture(media .. mediaName .. "-Disabled")
+	button:GetDisabledTexture():SetAlpha(0.4)
+	button:SetMotionScriptsWhileDisabled(true)
+	button:SetScript("OnClick", onClick)
+	button:SetScript("OnEnter", function()
+		GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
+		GameTooltip_SetTitle(GameTooltip, title)
+		if button:IsEnabled() then
+			GameTooltip_AddNormalLine(GameTooltip, text)
+		elseif button.disabledReason then
+			GameTooltip_AddErrorLine(GameTooltip, button.disabledReason)
+		end
+		GameTooltip:Show()
+	end)
+	button:SetScript("OnLeave", GameTooltip_Hide)
+	return button
+end
+
+-- Show the import string of the talents in the tree (including a preview or edits).
+function BuildListMixin:CopyShownBuild()
+	local ok, exportString = pcall(self.talentsFrame.GetLoadoutExportString, self.talentsFrame)
+	if not ok or not exportString or exportString == "" then
+		UIErrorsFrame:AddExternalErrorMessage("Couldn't read the talents shown in the tree.")
+		return
+	end
+	ns.ShowCopyDialog(exportString)
+end
+
+-- Put an import string's talents on the tree as unsaved changes to the build shown
+-- (Apply Changes saves them, as for edits made by hand). Returns true if staged.
+function BuildListMixin:StageImportedBuild(importString)
+	local talentsFrame = self.talentsFrame
+	if self:IsChangingTalents() or talentsFrame:IsCommitInProgress() then
+		UIErrorsFrame:AddExternalErrorMessage("Talents are being changed.")
+		return false
+	end
+	self:CancelQueuedLoad()
+	self.applyAfterLoadKey = nil
+	if self.stagedByLoad and talentsFrame:HasAnyConfigChanges() then
+		talentsFrame:RollbackConfig()
+	end
+	self.stagedByLoad = false
+	self:HideTreeUntilSettled()
+	local staged = self:RunTalentBatch(function()
+		return ns.StageLoadoutString(talentsFrame, importString)
+	end)
+	talentsFrame.isConfigReadyToApply = false
+	self.editsMade = true
+	talentsFrame:UpdateConfigButtonsState()
+	self:QueueRefresh()
+	ns.Debug("imported build staged", staged)
+	if not staged then
+		UIErrorsFrame:AddExternalErrorMessage("Some of the loadout's talents couldn't be learned.")
+	end
+	return true
+end
+
 -- "+ New Loadout" is unavailable at Blizzard's loadout limit and during talent changes.
 function BuildListMixin:UpdateNewLoadoutButton()
 	local button = self.NewLoadoutButton
@@ -1641,6 +1721,11 @@ function BuildListMixin:UpdateNewLoadoutButton()
 	button:SetEnabled(reason == nil)
 	SetPanelFont(button.Text, reason and "GameFontDisableSmall" or "GameFontHighlightSmall", ROW_FONT_SIZE)
 	button.Plus:SetAlpha(reason and 0.4 or 1)
+
+	-- Import changes the tree: not during talent changes.
+	local busy = self:IsChangingTalents() and "Talents are being changed." or nil
+	self.ImportButton.disabledReason = busy
+	self.ImportButton:SetEnabled(busy == nil)
 end
 
 -- The accent color for the spec shown in the talent frame (see SPEC_ACCENTS).

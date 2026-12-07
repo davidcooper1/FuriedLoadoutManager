@@ -2,7 +2,7 @@
 
 A retail World of Warcraft addon for storing more talent builds than the default client allows.
 
-## Current state (v0.9.1)
+## Current state (v0.10.0)
 
 - Adds a scrollable **Loadouts** panel on the left of the Talents tab. While that tab is showing, the window is widened by the panel's width and the tree is shifted right, so the panel never covers talent nodes. Other tabs and inspect use Blizzard's normal layout.
 - Lists the current spec's Blizzard loadouts. The applied build has a gold bar; the build the tree is currently showing has a tinted background.
@@ -22,6 +22,15 @@ A retail World of Warcraft addon for storing more talent builds than the default
 ## New Loadout
 
 **+ New Loadout** at the bottom of the panel opens a dialog in the style of Blizzard's loadout dialogs: a name, then **Copy Loadout** (the talents shown in the tree, including a previewed build that isn't applied) or **Import** (paste a string; it's checked as you type: invalid strings, strings for another spec or an older tree are refused, and strings that may be missing talents are flagged). Save creates the loadout through Blizzard's import, which then loads it, as the dropdown's Import does. It's unavailable at Blizzard's loadout limit and during talent changes.
+
+## Import and Copy
+
+Next to **+ New Loadout**:
+
+- **Import** (down-arrow icon): an **Import Loadout** dialog with the same checks as New Loadout. Import puts the build's talents on the tree as unsaved changes to the build shown; **Apply Changes** saves them, as for edits made by hand.
+- **Copy** (clipboard icon): the import string of the talents shown in the tree (including a preview or edits). Blizzard's own "Copy to Clipboard" uses a function only Blizzard's code may call, so the string is shown selected; press Ctrl+C and the dialog closes with Blizzard's "copied" message.
+
+The icons are drawn to match the rename icon (`tools/make_import_copy_icons.py Media`).
 
 ## Applied build tracking
 
