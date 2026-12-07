@@ -139,10 +139,12 @@ ns.DAMAGE_REDUCTION_PATTERNS = {
 	"damage you take.-reduc",
 	"damage dealt to you.-reduc",
 	"reduc.-damage dealt to you",
-	"increas.-your armor",
-	"armor.-increased by",
-	"armor by %d",
 }
+
+-- Armor gains (more armor reduces physical damage taken): a sentence with "armor" and one
+-- of these, but none of ARMOR_EXCLUDE_WORDS (effects on enemies' armor).
+ns.ARMOR_GAIN_WORDS = { "increas", "bonus", "grant", "gain", "additional", "%" }
+ns.ARMOR_EXCLUDE_WORDS = { "ignor", "penetrat", "enem", "target's armor", "reduc", "shred", "sunder" }
 
 -- What makes a sentence that names a defensive cooldown increase how much damage it
 -- prevents (lowercased Lua patterns, English client). Besides these, the sentence counts

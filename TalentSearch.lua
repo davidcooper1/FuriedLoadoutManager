@@ -153,8 +153,35 @@ local function GetDefensiveNames()
 	return defensiveNames, defensiveSpellIDs
 end
 
+-- More armor for you (e.g. Faith's Armor: "grants 20% bonus armor"), not less for enemies.
+local function GainsArmor(sentence)
+	if not sentence:find("armor", 1, true) then
+		return false
+	end
+	for _, word in ipairs(ns.ARMOR_EXCLUDE_WORDS) do
+		if sentence:find(word, 1, true) then
+			return false
+		end
+	end
+	for _, word in ipairs(ns.ARMOR_GAIN_WORDS) do
+		if sentence:find(word, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+-- Sentences end at a period followed by a space or the end; decimals ("4.5 sec") don't.
+local function Sentences(description)
+	local text = description:lower():gsub("(%d)%.(%d)", "%1,%2")
+	return (text .. "."):gmatch("[^%.\n]+")
+end
+
 local function DescribesDamageReduction(description)
-	for sentence in (description:lower() .. "."):gmatch("[^%.\n]+") do
+	for sentence in Sentences(description) do
+		if GainsArmor(sentence) then
+			return true
+		end
 		for _, pattern in ipairs(ns.DAMAGE_REDUCTION_PATTERNS) do
 			if sentence:find(pattern) then
 				return true
@@ -169,7 +196,7 @@ end
 -- active, don't count.
 local function ImprovesDefensive(description, ownName)
 	local names = GetDefensiveNames()
-	for sentence in (description:lower() .. "."):gmatch("[^%.\n]+") do
+	for sentence in Sentences(description) do
 		for name in pairs(names) do
 			if name ~= ownName and sentence:find(name, 1, true) then
 				for _, pattern in ipairs(ns.DEFENSIVE_IMPROVEMENT_PATTERNS) do
@@ -181,6 +208,9 @@ local function ImprovesDefensive(description, ownName)
 					if sentence:find(pattern) then
 						return true
 					end
+				end
+				if GainsArmor(sentence) then
+					return true
 				end
 			end
 		end
