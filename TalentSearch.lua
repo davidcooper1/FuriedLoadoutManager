@@ -404,19 +404,17 @@ function SearchMixin:Init(panel, talentsFrame)
 	end
 	self.SearchBox = searchBox
 
-	-- The suggestions drop below the box, past the bottom of the talent frame, which clips
-	-- its children; so they live on UIParent, under a holder that passes clicks back here
-	-- (the template reports clicks to its parent).
-	local previewHolder = CreateFrame("Frame", nil, UIParent)
-	previewHolder:SetFrameStrata("DIALOG")
-	previewHolder:SetAllPoints(searchBox)
-	previewHolder.OnPreviewSearchResultClicked = function(_, resultInfo)
-		self:OnPreviewSearchResultClicked(resultInfo)
-	end
-	previewHolder:Hide()
-	self.PreviewHolder = previewHolder
-	local preview = CreateFrame("Frame", nil, previewHolder, "SpellSearchPreviewContainerTemplate")
+	local preview = CreateFrame("Frame", nil, self, "SpellSearchPreviewContainerTemplate")
 	preview:SetPoint("TOPRIGHT", searchBox, "BOTTOMRIGHT", -4, 2)
+	-- The suggestions drop below the box over the talent window's bottom border, which
+	-- draws above anything at the window's level: put them in a higher strata.
+	preview:SetFrameStrata("DIALOG")
+	-- Its result list sets its own (lower) strata in the template; keep it above the
+	-- container's background.
+	if preview.ScrollBox then
+		preview.ScrollBox:SetFrameStrata("DIALOG")
+		preview.ScrollBox:SetFrameLevel(preview:GetFrameLevel() + 5)
+	end
 	preview:Hide()
 	preview.maximumEntries = PREVIEW_ENTRIES
 	local notOnActionBarText = TALENT_FRAME_SEARCH_NOT_ON_ACTIONBAR
@@ -454,11 +452,9 @@ function SearchMixin:Init(panel, talentsFrame)
 		end
 	end)
 	self:SetScript("OnShow", function()
-		self.PreviewHolder:Show()
 		self:ApplyResults()
 	end)
 	self:SetScript("OnHide", function()
-		self.PreviewHolder:Hide()
 		self.SearchBox:ClearFocus()
 		self.SearchPreviewContainer:Hide()
 		self:ClearMarkers()
