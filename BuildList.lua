@@ -57,6 +57,21 @@ local ACCENT_TEXT_WHITE_MIX = 0.4
 local ACCENT_LINE_ALPHA = 0.35
 local ACCENT_TINT_ALPHA = 0.15
 
+-- Text sizes: Blizzard's font objects' faces, a little larger than their "Small" sizes for
+-- legibility. Rows match the loadout dropdown's text; the title is a step above.
+local ROW_FONT_SIZE = 12
+local TITLE_FONT_SIZE = 14
+local HINT_FONT_SIZE = 11
+
+-- Use a Blizzard font object's face, color and shadow at another size.
+local function SetPanelFont(fontString, fontObject, size)
+	fontString:SetFontObject(fontObject)
+	local path, _, flags = fontString:GetFont()
+	if path then
+		fontString:SetFont(path, size, flags or "")
+	end
+end
+
 local BuildListMixin = {}
 
 function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
@@ -80,6 +95,7 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 	self.Border = border
 
 	local title = self:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+	SetPanelFont(title, "GameFontNormal", TITLE_FONT_SIZE)
 	title:SetPoint("TOPLEFT", 10, TITLE_TOP_OFFSET)
 	title:SetPoint("TOPRIGHT", -10, TITLE_TOP_OFFSET)
 	title:SetJustifyH("LEFT")
@@ -150,6 +166,7 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 	ScrollUtil.AddManagedScrollBarVisibilityBehavior(scrollBox, scrollBar)
 
 	local empty = self:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+	SetPanelFont(empty, "GameFontDisableSmall", HINT_FONT_SIZE)
 	empty:SetPoint("TOPLEFT", scrollBox, "TOPLEFT", 8, -6)
 	empty:SetPoint("TOPRIGHT", scrollBox, "TOPRIGHT", -4, -6)
 	empty:SetJustifyH("LEFT")
@@ -1622,7 +1639,7 @@ function BuildListMixin:UpdateNewLoadoutButton()
 	end
 	button.disabledReason = reason
 	button:SetEnabled(reason == nil)
-	button.Text:SetFontObject(reason and "GameFontDisableSmall" or "GameFontHighlightSmall")
+	SetPanelFont(button.Text, reason and "GameFontDisableSmall" or "GameFontHighlightSmall", ROW_FONT_SIZE)
 	button.Plus:SetAlpha(reason and 0.4 or 1)
 end
 
@@ -2240,7 +2257,7 @@ function BuildListMixin:InitRow(row, elementData)
 	if elementData.isHeader then
 		row:SetAlpha(1)
 		row.ExpandButton:Hide()
-		row.Text:SetFontObject("GameFontNormalSmall")
+		SetPanelFont(row.Text, "GameFontNormalSmall", ROW_FONT_SIZE)
 		row.Text:SetText(elementData.text)
 		row.Text:SetTextColor(unpack(self.accentText))
 		row.Text:SetPoint("LEFT", 4, -2)
@@ -2256,7 +2273,7 @@ function BuildListMixin:InitRow(row, elementData)
 	row:EnableMouse(true)
 	row:SetAlpha(busy and 0.45 or 1)
 	row:GetHighlightTexture():SetAlpha(busy and 0 or 1)
-	row.Text:SetFontObject("GameFontHighlightSmall")
+	SetPanelFont(row.Text, "GameFontHighlightSmall", ROW_FONT_SIZE)
 	row.Text:SetText(elementData.text ~= "" and elementData.text or UNKNOWN)
 
 	if elementData.kind == "variant" then
