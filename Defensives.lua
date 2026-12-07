@@ -157,8 +157,13 @@ ns.DEFENSIVE_IMPROVEMENT_PATTERNS = {
 	"recharge",
 	"additional charge",
 	"charges",
-	"duration.-increas",        -- longer
-	"increas.-duration",
+	"increases? the duration",  -- longer (not "for its duration")
+	"increases? its duration",
+	"duration is increased",
+	"duration increased",
+	"duration by %d",
+	"extends? .-duration",
+	"duration.-extended",
 	"lasts? %d.-longer",
 	"longer",
 	"absorb",                   -- shields prevent damage
