@@ -114,3 +114,7 @@ Copy this folder into `World of Warcraft\_retail_\Interface\AddOns\FuriedLoadout
 - `TalentSearch.lua`: the talent search
 - `SearchCategories.lua`: data for the search's categories (Defensives, Crowd Control)
 - `API.lua`: the public API (`FuriedLoadoutManagerAPI`)
+
+## License
+
+MIT. See [LICENSE](LICENSE).
