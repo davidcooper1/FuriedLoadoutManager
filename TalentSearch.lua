@@ -404,9 +404,19 @@ function SearchMixin:Init(panel, talentsFrame)
 	end
 	self.SearchBox = searchBox
 
-	local preview = CreateFrame("Frame", nil, self, "SpellSearchPreviewContainerTemplate")
+	-- The suggestions drop below the box, past the bottom of the talent frame, which clips
+	-- its children; so they live on UIParent, under a holder that passes clicks back here
+	-- (the template reports clicks to its parent).
+	local previewHolder = CreateFrame("Frame", nil, UIParent)
+	previewHolder:SetFrameStrata("DIALOG")
+	previewHolder:SetAllPoints(searchBox)
+	previewHolder.OnPreviewSearchResultClicked = function(_, resultInfo)
+		self:OnPreviewSearchResultClicked(resultInfo)
+	end
+	previewHolder:Hide()
+	self.PreviewHolder = previewHolder
+	local preview = CreateFrame("Frame", nil, previewHolder, "SpellSearchPreviewContainerTemplate")
 	preview:SetPoint("TOPRIGHT", searchBox, "BOTTOMRIGHT", -4, 2)
-	preview:SetFrameLevel(2000)
 	preview:Hide()
 	preview.maximumEntries = PREVIEW_ENTRIES
 	local notOnActionBarText = TALENT_FRAME_SEARCH_NOT_ON_ACTIONBAR
@@ -443,8 +453,12 @@ function SearchMixin:Init(panel, talentsFrame)
 			self:QueueApply()
 		end
 	end)
-	self:SetScript("OnShow", function() self:ApplyResults() end)
+	self:SetScript("OnShow", function()
+		self.PreviewHolder:Show()
+		self:ApplyResults()
+	end)
 	self:SetScript("OnHide", function()
+		self.PreviewHolder:Hide()
 		self.SearchBox:ClearFocus()
 		self.SearchPreviewContainer:Hide()
 		self:ClearMarkers()
