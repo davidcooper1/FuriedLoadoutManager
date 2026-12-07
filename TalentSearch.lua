@@ -177,8 +177,23 @@ local function Sentences(description)
 	return (text .. "."):gmatch("[^%.\n]+")
 end
 
--- A damage absorb (shield), not a heal absorb.
+-- Conditions ("when your shield absorbs damage, ...") describe a trigger, not an effect.
+local CONDITION_WORDS = { "when", "whenever", "after", "if", "while", "each time", "every time" }
+
+local function WithoutConditions(sentence)
+	for _, word in ipairs(CONDITION_WORDS) do
+		sentence = sentence:gsub("%f[%a]" .. word .. "%f[%A][^,]*", "")
+	end
+	return sentence
+end
+
+-- A damage absorb (shield) the talent grants: not a heal absorb, and not something that
+-- happens when a shield absorbs damage (e.g. Reflection of Radiance).
 local function GrantsAbsorb(sentence)
+	if not sentence:find("absorb", 1, true) then
+		return false
+	end
+	sentence = WithoutConditions(sentence)
 	if not sentence:find("absorb", 1, true) then
 		return false
 	end
@@ -212,8 +227,12 @@ local function ImprovesDefensive(description, ownName)
 	for sentence in Sentences(description) do
 		for name in pairs(names) do
 			if name ~= ownName and sentence:find(name, 1, true) then
+				-- The effect, not its trigger ("when Ice Barrier absorbs damage, ...").
+				local effect = WithoutConditions(sentence)
 				for _, pattern in ipairs(ns.DEFENSIVE_IMPROVEMENT_PATTERNS) do
-					if sentence:find(pattern) then
+					if pattern == "absorb" and not effect:find(pattern) then
+						-- skip: the absorb is only the trigger
+					elseif sentence:find(pattern) then
 						return true
 					end
 				end
