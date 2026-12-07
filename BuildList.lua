@@ -381,6 +381,9 @@ function BuildListMixin:UpdateLayout()
 	end
 
 	self:UpdateTalentSearchPosition(expand)
+	self:UpdateApplyButtonPosition(expand)
+	-- Positions settle a frame after the window resizes.
+	RunNextFrame(function() self:UpdateApplyButtonPosition(self.isExpanded) end)
 
 	if expand then
 		talentsFrame:SetPoint("BOTTOMRIGHT", playerSpellsFrame, "BOTTOMRIGHT", -TALENTS_FRAME_INSET_X, TALENTS_FRAME_INSET_Y)
@@ -424,6 +427,36 @@ function BuildListMixin:UpdateTalentSearchPosition(expand)
 		end
 	end
 	self.TalentSearch:SetShown(useOwn)
+end
+
+-- Blizzard centers Apply Changes on the bar under the tree; with the panel shown, center
+-- it under the hero talents instead (the middle of the tree area).
+local APPLY_BUTTON_Y = 3 -- Blizzard's own offset
+
+function BuildListMixin:UpdateApplyButtonPosition(expand)
+	local talentsFrame = self.talentsFrame
+	local button = talentsFrame.ApplyButton
+	local bar = talentsFrame.BottomBar
+	if not button or not bar then
+		return
+	end
+	local offset = 0
+	if expand and not talentsFrame:IsInspecting() then
+		local hero = talentsFrame.HeroTalentsContainer
+		local reference = (hero and hero:IsShown()) and hero or talentsFrame.ButtonsParent
+		local referenceX = reference and reference:GetCenter()
+		local barX = bar:GetCenter()
+		if referenceX and barX then
+			local scale = button:GetEffectiveScale()
+			offset = (referenceX * reference:GetEffectiveScale() - barX * bar:GetEffectiveScale()) / scale
+		end
+	end
+	if self.applyButtonOffset == offset then
+		return
+	end
+	self.applyButtonOffset = offset
+	button:ClearAllPoints()
+	button:SetPoint("CENTER", bar, "CENTER", offset, APPLY_BUTTON_Y)
 end
 
 local REFRESH_EVENTS = {
@@ -2010,6 +2043,7 @@ function BuildListMixin:Refresh()
 	end
 	self:UpdateNewLoadoutButton()
 	self:UpdateStarterRow()
+	self:UpdateApplyButtonPosition(self.isExpanded)
 	local loadouts = ns.GetBlizzardLoadouts(specID)
 
 	self:UpdateConfirmedApplied()
