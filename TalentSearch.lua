@@ -38,6 +38,8 @@ local CATEGORIES = {
 	},
 }
 local CATEGORY_ORDER = { "dr", "cc" }
+-- Blizzard's suggestion, in title case like the categories.
+local NOT_ON_ACTIONBAR_TEXT = "Missing from Action Bar"
 local ALIAS_TO_CATEGORY = {}
 for key, category in pairs(CATEGORIES) do
 	for _, alias in ipairs(category.aliases) do
@@ -586,10 +588,9 @@ function SearchMixin:Init(panel, talentsFrame)
 	end
 	preview:Hide()
 	preview.maximumEntries = PREVIEW_ENTRIES
-	local notOnActionBarText = TALENT_FRAME_SEARCH_NOT_ON_ACTIONBAR
-	if notOnActionBarText then
-		preview:AddSuggestedResult(notOnActionBarText, function() self:ActivateSuggestion(notOnActionBarText, "actionbar") end)
-	end
+	preview:AddSuggestedResult(NOT_ON_ACTIONBAR_TEXT, function()
+		self:ActivateSuggestion(NOT_ON_ACTIONBAR_TEXT, "actionbar")
+	end)
 	for _, key in ipairs(CATEGORY_ORDER) do
 		local category = CATEGORIES[key]
 		preview:AddSuggestedResult(category.text, function() self:ActivateSuggestion(category.text, key) end)
@@ -839,7 +840,8 @@ end
 function SearchMixin:SetFullResultSearch(text)
 	if not text or strtrim(text) == "" then
 		self.mode, self.query = nil, nil
-	elseif TALENT_FRAME_SEARCH_NOT_ON_ACTIONBAR and Normalize(text) == Normalize(TALENT_FRAME_SEARCH_NOT_ON_ACTIONBAR) then
+	elseif Normalize(text) == Normalize(NOT_ON_ACTIONBAR_TEXT)
+		or (TALENT_FRAME_SEARCH_NOT_ON_ACTIONBAR and Normalize(text) == Normalize(TALENT_FRAME_SEARCH_NOT_ON_ACTIONBAR)) then
 		self.mode, self.query = "actionbar", nil
 	elseif IsAlias(text) then
 		self.mode, self.query = CategoryFor(text), nil
