@@ -363,6 +363,19 @@ function BuildListMixin:UpdateLayout()
 	self.isExpanded = expand
 
 	talentsFrame:ClearAllPoints()
+	-- The panel replaces Blizzard's loadout dropdown: hide it while the panel is shown. It
+	-- stays in place (made invisible and unclickable rather than hidden), so Blizzard's
+	-- own showing and hiding of it, and its selection, which the panel uses, are untouched.
+	local dropdown = talentsFrame.LoadSystem and talentsFrame.LoadSystem.GetDropdown
+		and talentsFrame.LoadSystem:GetDropdown()
+	if dropdown then
+		dropdown:SetAlpha(expand and 0 or 1)
+		dropdown:EnableMouse(not expand)
+		if expand and dropdown.CloseMenu then
+			dropdown:CloseMenu()
+		end
+	end
+
 	if expand then
 		talentsFrame:SetPoint("BOTTOMRIGHT", playerSpellsFrame, "BOTTOMRIGHT", -TALENTS_FRAME_INSET_X, TALENTS_FRAME_INSET_Y)
 		playerSpellsFrame:SetWidth(baseWidth + PANEL_WIDTH)
