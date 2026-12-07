@@ -133,6 +133,14 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 		searchBox.Instructions:SetText("Search Loadouts")
 	end
 	self.SearchBox = searchBox
+	-- Blizzard re-places its search box after inspecting; keep it in the dropdown's spot.
+	hooksecurefunc(talentsFrame, "SetSearchBoxDefaultPosition", function()
+		if self.isExpanded and not self.movingTalentSearch then
+			self.movingTalentSearch = true
+			self:UpdateTalentSearchPosition(true)
+			self.movingTalentSearch = false
+		end
+	end)
 	-- Blizzard's talent search box (under the tree) only says "Search"; tell them apart.
 	local talentSearch = talentsFrame.SearchBox
 	if talentSearch and talentSearch.Instructions then
@@ -376,6 +384,8 @@ function BuildListMixin:UpdateLayout()
 		end
 	end
 
+	self:UpdateTalentSearchPosition(expand)
+
 	if expand then
 		talentsFrame:SetPoint("BOTTOMRIGHT", playerSpellsFrame, "BOTTOMRIGHT", -TALENTS_FRAME_INSET_X, TALENTS_FRAME_INSET_Y)
 		playerSpellsFrame:SetWidth(baseWidth + PANEL_WIDTH)
@@ -387,6 +397,30 @@ function BuildListMixin:UpdateLayout()
 			playerSpellsFrame:SetWidth(baseWidth)
 		end
 		self:Hide()
+	end
+end
+
+-- With the loadout dropdown hidden, Blizzard's talent search box moves into its spot.
+-- Blizzard positions the box next to the dropdown (SetSearchBoxDefaultPosition) and moves
+-- it elsewhere when inspecting or using a gamepad; only its default spot is changed.
+local TALENT_SEARCH_LEFT_OFFSET = 8 -- its border art reaches past its left edge
+
+function BuildListMixin:UpdateTalentSearchPosition(expand)
+	local talentsFrame = self.talentsFrame
+	local searchBox = talentsFrame.SearchBox
+	local loadSystem = talentsFrame.LoadSystem
+	if not searchBox or not loadSystem then
+		return
+	end
+	local _, relativeTo = searchBox:GetPoint(1)
+	if relativeTo ~= loadSystem then
+		return -- inspecting or gamepad layout: Blizzard's own placement
+	end
+	searchBox:ClearAllPoints()
+	if expand then
+		searchBox:SetPoint("LEFT", loadSystem, "LEFT", TALENT_SEARCH_LEFT_OFFSET, 0)
+	else
+		talentsFrame:SetSearchBoxDefaultPosition()
 	end
 end
 
