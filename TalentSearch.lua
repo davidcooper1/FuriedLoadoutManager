@@ -164,14 +164,23 @@ local function DescribesDamageReduction(description)
 	return false
 end
 
+-- A sentence that names a defensive cooldown and makes it prevent more damage (stronger,
+-- longer, more often). Other effects tied to it, like extra healing taken while it's
+-- active, don't count.
 local function ImprovesDefensive(description, ownName)
 	local names = GetDefensiveNames()
-	local text = description:lower()
-	for name in pairs(names) do
-		if name ~= ownName and text:find(name, 1, true) then
-			for _, word in ipairs(ns.DEFENSIVE_IMPROVEMENT_WORDS) do
-				if text:find(word, 1, true) then
-					return true
+	for sentence in (description:lower() .. "."):gmatch("[^%.\n]+") do
+		for name in pairs(names) do
+			if name ~= ownName and sentence:find(name, 1, true) then
+				for _, pattern in ipairs(ns.DEFENSIVE_IMPROVEMENT_PATTERNS) do
+					if sentence:find(pattern) then
+						return true
+					end
+				end
+				for _, pattern in ipairs(ns.DAMAGE_REDUCTION_PATTERNS) do
+					if sentence:find(pattern) then
+						return true
+					end
 				end
 			end
 		end

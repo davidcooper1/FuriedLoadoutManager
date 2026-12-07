@@ -144,8 +144,21 @@ ns.DAMAGE_REDUCTION_PATTERNS = {
 	"armor by %d",
 }
 
--- What makes a description that names a defensive cooldown an improvement to it.
-ns.DEFENSIVE_IMPROVEMENT_WORDS = {
-	"cooldown", "duration", "reduc", "increas", "longer", "additional", "also", "empower",
-	"grants", "absorb",
+-- What makes a sentence that names a defensive cooldown increase how much damage it
+-- prevents (lowercased Lua patterns, English client). Besides these, the sentence counts
+-- if it matches DAMAGE_REDUCTION_PATTERNS. Effects that don't prevent damage (e.g. extra
+-- healing taken while it's active, as Inspired Guard gives Divine Protection) don't count.
+ns.DEFENSIVE_IMPROVEMENT_PATTERNS = {
+	"cooldown.-reduc",          -- more often
+	"reduc.-cooldown",
+	"cooldown.-decreas",
+	"recharge",
+	"additional charge",
+	"charges",
+	"duration.-increas",        -- longer
+	"increas.-duration",
+	"lasts? %d.-longer",
+	"longer",
+	"absorb",                   -- shields prevent damage
+	"immun",
 }
