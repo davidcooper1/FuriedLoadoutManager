@@ -2,7 +2,7 @@
 
 A retail World of Warcraft addon for storing more talent builds than the default client allows.
 
-## Current state (v0.11.1)
+## Current state (v0.12.0)
 
 - Adds a scrollable **Loadouts** panel on the left of the Talents tab. While that tab is showing, the window is widened by the panel's width and the tree is shifted right, so the panel never covers talent nodes. Other tabs and inspect use Blizzard's normal layout.
 - Lists the current spec's Blizzard loadouts. The applied build has a gold bar; the build the tree is currently showing has a tinted background.
@@ -22,6 +22,10 @@ A retail World of Warcraft addon for storing more talent builds than the default
 ## New Loadout
 
 **+ New Loadout** at the bottom of the panel opens a dialog in the style of Blizzard's loadout dialogs: a name, then **Copy Loadout** (the talents shown in the tree, including a previewed build that isn't applied) or **Import** (paste a string; it's checked as you type: invalid strings, strings for another spec or an older tree are refused, and strings that may be missing talents are flagged). Save creates the loadout through Blizzard's import, which then loads it, as the dropdown's Import does. It's unavailable at Blizzard's loadout limit and during talent changes.
+
+## Search
+
+The search box above the list filters it by name (case-insensitive). A variation that matches keeps its loadout listed (expanded, to keep the tree), and variations that don't match are hidden. The Starter Build row stays visible.
 
 ## Starter Build
 

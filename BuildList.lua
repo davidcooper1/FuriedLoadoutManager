@@ -63,6 +63,8 @@ local ROW_FONT_SIZE = 12
 -- Blizzard's Starter Build's pseudo loadout ID (its dropdown entry).
 local STARTER_BUILD_ID = Constants.TraitConsts.STARTER_BUILD_TRAIT_CONFIG_ID
 local BOTTOM_ICON_SIZE = 18
+-- SearchBoxTemplate's left border art sits this far left of the edit box itself.
+local SEARCH_BOX_ART_INSET = 6
 local TITLE_FONT_SIZE = 14
 local HINT_FONT_SIZE = 11
 
@@ -112,8 +114,25 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 	self.Divider = divider
 	self:UpdateAccent()
 
+	-- Search: filters the list by name (see Refresh). Spans the panel; its border art
+	-- reaches a few pixels past the edit box on each side.
+	local searchBox = CreateFrame("EditBox", nil, self, "SearchBoxTemplate")
+	searchBox:SetPoint("TOPLEFT", divider, "BOTTOMLEFT", -2 + SEARCH_BOX_ART_INSET, -6)
+	searchBox:SetPoint("RIGHT", self, "RIGHT", -6, 0)
+	searchBox:SetHeight(20)
+	searchBox:SetAutoFocus(false)
+	searchBox:HookScript("OnTextChanged", function(box)
+		local text = strtrim(box:GetText() or ""):lower()
+		local filter = text ~= "" and text or nil
+		if filter ~= self.searchFilter then
+			self.searchFilter = filter
+			self:QueueRefresh()
+		end
+	end)
+	self.SearchBox = searchBox
+
 	local scrollBox = CreateFrame("Frame", nil, self, "WowScrollBoxList")
-	scrollBox:SetPoint("TOPLEFT", divider, "BOTTOMLEFT", -4, -4)
+	scrollBox:SetPoint("TOPLEFT", searchBox, "BOTTOMLEFT", -SEARCH_BOX_ART_INSET - 2, -4)
 	-- Room on the right for the scroll bar. MinimalScrollBar is 8 wide but its arrow buttons
 	-- are 17 wide and centered on it, so they overhang 4.5px each side; this keeps them clear
 	-- of the 1px divider on the panel's right edge.
@@ -179,7 +198,7 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 	-- The bottom follows the Starter Build row when it's shown (see UpdateStarterRow).
 	self.UpdateScrollBoxBottom = function(starterShown)
 		scrollBox:ClearAllPoints()
-		scrollBox:SetPoint("TOPLEFT", divider, "BOTTOMLEFT", -4, -4)
+		scrollBox:SetPoint("TOPLEFT", searchBox, "BOTTOMLEFT", -SEARCH_BOX_ART_INSET - 2, -4)
 		if starterShown then
 			scrollBox:SetPoint("BOTTOMRIGHT", starterRow, "TOPRIGHT", 0, 2)
 		else
@@ -1948,24 +1967,41 @@ function BuildListMixin:Refresh()
 		elementData.isSelected = key == shownKey
 	end
 
-	-- Build the row list.
+	-- Build the row list. With a search, only matching builds are listed, plus the
+	-- loadouts of matching variations (to keep the tree), shown expanded.
+	local filter = self.searchFilter
+	local function Matches(name)
+		return not filter or (name or ""):lower():find(filter, 1, true) ~= nil
+	end
 	local rows = {}
-	local signature = { tostring(specID) }
+	local signature = { tostring(specID), filter or "" }
 	for _, loadout in ipairs(loadouts) do
 		local record = ns.GetLoadoutRecord(loadout.configID)
-		local hasChildren = record ~= nil and #record.variations > 0
-		local expanded = hasChildren and not record.collapsed
-		table.insert(rows, {
-			kind = "blizzard",
-			text = loadout.name,
-			configID = loadout.configID,
-			entryKey = record and "base" or nil,
-			hasChildren = hasChildren,
-			expanded = expanded,
-		})
-		table.insert(signature, "b" .. loadout.configID .. ":" .. loadout.name .. ":" .. tostring(hasChildren) .. ":" .. tostring(expanded))
-		if expanded then
+		local variations = {}
+		if record then
 			for _, variation in ipairs(record.variations) do
+				if Matches(variation.name) then
+					table.insert(variations, variation)
+				end
+			end
+		end
+		local hasChildren = #variations > 0
+		local expanded = hasChildren and (filter ~= nil or not record.collapsed)
+		local listed = Matches(loadout.name) or hasChildren
+		if listed then
+			table.insert(rows, {
+				kind = "blizzard",
+				text = loadout.name,
+				configID = loadout.configID,
+				entryKey = record and "base" or nil,
+				hasChildren = hasChildren,
+				expanded = expanded,
+				filtered = filter ~= nil,
+			})
+			table.insert(signature, "b" .. loadout.configID .. ":" .. loadout.name .. ":" .. tostring(hasChildren) .. ":" .. tostring(expanded))
+		end
+		if listed and expanded then
+			for _, variation in ipairs(variations) do
 				table.insert(rows, {
 					kind = "variant",
 					text = variation.name,
@@ -2002,6 +2038,7 @@ function BuildListMixin:Refresh()
 	end
 
 	self.ScrollBox:SetDataProvider(dataProvider, ScrollBoxConstants.RetainScrollPosition)
+	self.EmptyText:SetText(filter and #loadouts > 0 and "No loadouts match your search." or "No builds for this specialization.")
 	self.EmptyText:SetShown(dataProvider:IsEmpty())
 end
 
@@ -2219,6 +2256,9 @@ function BuildListMixin:DeleteVariation(data)
 end
 
 function BuildListMixin:ToggleExpanded(data)
+	if data.filtered then
+		return
+	end
 	local record = ns.GetLoadoutRecord(data.configID)
 	if record then
 		record.collapsed = not record.collapsed
@@ -2527,6 +2567,9 @@ function BuildListMixin:InitRow(row, elementData)
 		if elementData.hasChildren then
 			local texture = elementData.expanded and "Interface\\Buttons\\UI-MinusButton-Up" or "Interface\\Buttons\\UI-PlusButton-Up"
 			row.ExpandButton:SetNormalTexture(texture)
+			-- While searching, matching variations are always shown.
+			row.ExpandButton:SetEnabled(not elementData.filtered)
+			row.ExpandButton:SetAlpha(elementData.filtered and 0.5 or 1)
 		end
 		row.Text:SetPoint("LEFT", PARENT_TEXT_INDENT, 0)
 	end
