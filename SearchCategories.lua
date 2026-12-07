@@ -305,11 +305,13 @@ ns.CROWD_CONTROL_PATTERNS = {
 	"immobiliz", "hex", "blind", "sap", "gouge", "pull", "grip", "into place", "trap",
 }
 
--- Sentences about crowd control on you (immunity, breaking free, shorter effects on
--- you) don't count.
+-- Sentences about crowd control on you or your allies (immunity, breaking free, shorter
+-- effects, e.g. Concentration Aura's "Interrupt and Silence effects on party and raid
+-- members ... are 30% shorter") don't count.
 ns.CROWD_CONTROL_EXCLUDE_WORDS = {
 	"immun", "remov", "break", "free from", "on you", "you are", "you're", "against you",
 	"reduces the duration of", "dispel", "trapping", "trap door",
+	"effects on", "party", "raid members", "allies", "ally", "friendly", "shorter",
 }
 
 -- What makes a sentence that names a crowd control ability a longer one or one that comes
