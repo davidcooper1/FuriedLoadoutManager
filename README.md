@@ -111,6 +111,7 @@ Copy this folder into `World of Warcraft\_retail_\Interface\AddOns\FuriedLoadout
 - `Applied.lua`: the stored applied build and restoring the game's selection
 - `NewLoadout.lua`: the New Loadout dialog and import string checks
 - `Media/Icon.tga`, `Media/Logo.png`: the addon list icon and the listing logo (`tools/make_logo.py Media`)
+- `.pkgmeta`: CurseForge packaging; the release zip holds only the TOC, its Lua/XML files, `Media/*.tga` and `LICENSE` (`README.md`, `tools/` and `Media/Logo.png` are left out)
 - `TalentSearch.lua`: the talent search
 - `SearchCategories.lua`: data for the search's categories (Defensives, Crowd Control)
 - `API.lua`: the public API (`FuriedLoadoutManagerAPI`)

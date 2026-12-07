@@ -1,0 +1,10 @@
+# CurseForge packaging: the zip holds only what the game loads (the TOC, its Lua/XML
+# files and the textures in Media) plus the license.
+package-as: FuriedLoadoutManager
+
+ignore:
+  - README.md
+  - tools
+  - Media/Logo.png
+  - .gitignore
+  - .pkgmeta
