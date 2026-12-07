@@ -129,7 +129,15 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 			self:QueueRefresh()
 		end
 	end)
+	if searchBox.Instructions then
+		searchBox.Instructions:SetText("Search Loadouts")
+	end
 	self.SearchBox = searchBox
+	-- Blizzard's talent search box (under the tree) only says "Search"; tell them apart.
+	local talentSearch = talentsFrame.SearchBox
+	if talentSearch and talentSearch.Instructions then
+		talentSearch.Instructions:SetText("Search Talents")
+	end
 
 	local scrollBox = CreateFrame("Frame", nil, self, "WowScrollBoxList")
 	scrollBox:SetPoint("TOPLEFT", searchBox, "BOTTOMLEFT", -SEARCH_BOX_ART_INSET - 2, -4)
