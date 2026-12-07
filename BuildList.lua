@@ -60,6 +60,8 @@ local ACCENT_TINT_ALPHA = 0.15
 -- Text sizes: Blizzard's font objects' faces, a little larger than their "Small" sizes for
 -- legibility. Rows match the loadout dropdown's text; the title is a step above.
 local ROW_FONT_SIZE = 12
+-- Blizzard's Starter Build's pseudo loadout ID (its dropdown entry).
+local STARTER_BUILD_ID = Constants.TraitConsts.STARTER_BUILD_TRAIT_CONFIG_ID
 local BOTTOM_ICON_SIZE = 18
 local TITLE_FONT_SIZE = 14
 local HINT_FONT_SIZE = 11
@@ -481,7 +483,9 @@ function BuildListMixin:ReturnToApplied()
 	-- See EditTarget: rolling back doesn't clear Blizzard's "ready to apply" flag.
 	talentsFrame.isConfigReadyToApply = false
 	local appliedConfigID = ns.GetActiveConfigID(self:GetSpecID())
-	if appliedConfigID then
+	if self:IsStarterBuildApplied() then
+		talentsFrame.LoadSystem:SetSelectionID(STARTER_BUILD_ID)
+	elseif appliedConfigID then
 		talentsFrame.LoadSystem:SetSelectionID(appliedConfigID)
 	else
 		talentsFrame.LoadSystem:ClearSelection()
@@ -906,7 +910,11 @@ function BuildListMixin:UpdateConfirmedApplied()
 	end
 	local specID = self:GetSpecID()
 	self.confirmedAppliedSpecID = specID
-	self.confirmedAppliedConfigID = ns.GetActiveConfigID(specID)
+	if self:IsStarterBuildApplied() then
+		self.confirmedAppliedConfigID = STARTER_BUILD_ID
+	else
+		self.confirmedAppliedConfigID = ns.GetActiveConfigID(specID)
+	end
 end
 
 local TALENT_CHANGE_SPELL_ID = Constants.TraitConsts.COMMIT_COMBAT_TRAIT_CONFIG_CHANGES_SPELL_ID
@@ -1003,6 +1011,16 @@ function BuildListMixin:CaptureCommitAttempt()
 end
 
 function BuildListMixin:OnCommitFailed()
+	-- A change started here away from Blizzard's Starter Build failed: stay on it. (Blizzard
+	-- flags it to be left once the change completes, and keeps that flag after a failure;
+	-- with nothing staged it would then leave the Starter Build without any change.)
+	if self.pendingApplyConfigID and C_ClassTalents.GetStarterBuildActive()
+		and self.talentsFrame.unflagStarterBuildAfterNextCommit then
+		ns.Debug("commit failed; staying on the Starter Build")
+		self.talentsFrame.unflagStarterBuildAfterNextCommit = false
+		self.confirmedAppliedConfigID = STARTER_BUILD_ID
+		self.confirmedAppliedSpecID = self:GetSpecID()
+	end
 	self.pendingApplyConfigID = nil
 	if self.pendingApplyTicker then
 		self.pendingApplyTicker:Cancel()
@@ -1078,11 +1096,16 @@ function BuildListMixin:RestoreAfterFailedCommit(appliedConfigID, specID, attemp
 	if not appliedConfigID or specID ~= self:GetSpecID() or talentsFrame:IsInspecting() then
 		return
 	end
-	if ns.GetActiveConfigID(specID) ~= appliedConfigID then
+	local onStarterBuild = appliedConfigID == STARTER_BUILD_ID
+	if onStarterBuild then
+		if not C_ClassTalents.GetStarterBuildActive() then
+			return -- it was left after all
+		end
+	elseif ns.GetActiveConfigID(specID) ~= appliedConfigID then
 		talentsFrame:CheckUpdateLastSelectedConfigID(appliedConfigID)
 	end
 
-	if isFirstCheck and attempt and attempt.configID == appliedConfigID then
+	if isFirstCheck and not onStarterBuild and attempt and attempt.configID == appliedConfigID then
 		self:RepairAppliedLoadoutSave(appliedConfigID)
 	end
 
@@ -1749,8 +1772,6 @@ end
 -- recommended talent as you level). It can't be previewed: the game only exposes it by
 -- switching to it. Double-click switches, as picking it in Blizzard's dropdown does.
 --------------------------------------------------------------------------------
-
-local STARTER_BUILD_ID = Constants.TraitConsts.STARTER_BUILD_TRAIT_CONFIG_ID
 
 -- Starter Build is applied (and not about to be left after a change into a loadout).
 function BuildListMixin:IsStarterBuildApplied()
