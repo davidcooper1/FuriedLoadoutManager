@@ -64,41 +64,85 @@ def burst(seed=7):
     return Image.alpha_composite(out, white)
 
 def sword():
-    """A sword pointing up and to the right, drawn upright then rotated."""
+    """A longsword pointing up and to the right, drawn upright then rotated: long narrow
+    blade with a fuller and bevelled edges, curved crossguard, wrapped grip, pommel."""
     W = S
     img = Image.new('RGBA', (W, W), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     cx = W / 2
-    tip, guard_y, grip_end, pommel_y = 70, 640, 800, 840
-    half = 46
-    # Blade: two halves for a lit/shadowed bevel, with a dark outline.
     outline = (25, 18, 14, 255)
-    blade = [(cx, tip), (cx + half, tip + 120), (cx + half, guard_y), (cx - half, guard_y), (cx - half, tip + 120)]
-    d.polygon([(x + (6 if x > cx else -6 if x < cx else 0), y + (6 if y == tip else 0)) for x, y in blade], fill=outline)
-    d.polygon([(cx, tip), (cx - half, tip + 120), (cx - half, guard_y), (cx, guard_y)], fill=(235, 238, 245, 255))
-    d.polygon([(cx, tip), (cx + half, tip + 120), (cx + half, guard_y), (cx, guard_y)], fill=(160, 168, 185, 255))
-    d.line([(cx, tip + 40), (cx, guard_y - 10)], fill=(255, 255, 255, 200), width=6)  # fuller highlight
-    # Crossguard (gold) with curled ends.
+    gold, gold_light, gold_dark = (214, 160, 40, 255), (250, 215, 110, 255), (150, 100, 20, 255)
+    ruby = (150, 30, 20, 255)
+    tip, taper, guard_y, grip_end, pommel_y = 20, 120, 690, 850, 892
+    half = 32          # blade half width
+    ricasso = 26       # narrower blade just above the guard
+
+    # Blade outline, then its two bevelled faces (lit left, shaded right).
+    blade = [(cx, tip), (cx + half, tip + taper), (cx + half, guard_y - 40),
+             (cx + ricasso, guard_y - 20), (cx + ricasso, guard_y),
+             (cx - ricasso, guard_y), (cx - ricasso, guard_y - 20), (cx - half, guard_y - 40),
+             (cx - half, tip + taper)]
+    d.polygon([(x + (7 if x > cx else -7 if x < cx else 0), y - (8 if y == tip else 0)) for x, y in blade],
+              fill=outline)
+    left = [(cx, tip), (cx - half, tip + taper), (cx - half, guard_y - 40), (cx - ricasso, guard_y - 20),
+            (cx - ricasso, guard_y), (cx, guard_y)]
+    right = [(x if x == cx else 2 * cx - x, y) for x, y in left]
+    d.polygon(left, fill=(232, 236, 244, 255))
+    d.polygon(right, fill=(150, 158, 176, 255))
+    # Edge bevels: a thin bright line along the left edge, dark along the right.
+    d.line([(cx - half + 5, tip + taper), (cx - half + 5, guard_y - 42)], fill=(255, 255, 255, 255), width=5)
+    d.line([(cx - 3, tip + 12), (cx - half + 5, tip + taper)], fill=(255, 255, 255, 255), width=5)
+    d.line([(cx + half - 5, tip + taper), (cx + half - 5, guard_y - 42)], fill=(110, 116, 132, 255), width=5)
+    # Fuller: a groove down the middle from the guard to two thirds up the blade.
+    fuller_top = tip + taper + 150
+    d.rounded_rectangle([cx - 9, fuller_top, cx + 9, guard_y - 30], radius=9, fill=(96, 104, 122, 255))
+    d.rounded_rectangle([cx - 9, fuller_top, cx - 2, guard_y - 30], radius=4, fill=(70, 76, 92, 255))
+    d.line([(cx + 5, fuller_top + 10), (cx + 5, guard_y - 40)], fill=(205, 212, 226, 255), width=3)
+
+    # Crossguard: quillons that sweep slightly toward the blade, with a central block.
     gy = guard_y
-    d.rounded_rectangle([cx - 190, gy - 6, cx + 190, gy + 46], radius=22, fill=outline)
-    d.rounded_rectangle([cx - 182, gy, cx + 182, gy + 40], radius=18, fill=(214, 160, 40, 255))
-    d.rounded_rectangle([cx - 182, gy, cx + 182, gy + 16], radius=8, fill=(250, 215, 110, 255))
     for side in (-1, 1):
-        ex = cx + side * 182
-        d.ellipse([ex - 34, gy - 24, ex + 34, gy + 44], fill=outline)
-        d.ellipse([ex - 28, gy - 18, ex + 28, gy + 38], fill=(214, 160, 40, 255))
-        d.ellipse([ex - 14, gy - 4, ex + 14, gy + 24], fill=(150, 30, 20, 255))  # ruby
-    # Grip (wrapped leather).
-    d.rectangle([cx - 30, gy + 40, cx + 30, grip_end], fill=outline)
-    d.rectangle([cx - 24, gy + 40, cx + 24, grip_end], fill=(110, 55, 30, 255))
-    for y in range(int(gy + 52), int(grip_end), 26):
-        d.line([(cx - 24, y), (cx + 24, y + 12)], fill=(70, 32, 18, 255), width=7)
-    # Pommel.
-    d.ellipse([cx - 52, pommel_y - 58, cx + 52, pommel_y + 46], fill=outline)
-    d.ellipse([cx - 45, pommel_y - 51, cx + 45, pommel_y + 39], fill=(214, 160, 40, 255))
-    d.ellipse([cx - 22, pommel_y - 28, cx + 22, pommel_y + 16], fill=(150, 30, 20, 255))
-    d.ellipse([cx - 12, pommel_y - 22, cx + 2, pommel_y - 8], fill=(255, 140, 120, 255))
+        q = [(cx + side * 20, gy - 4), (cx + side * 150, gy - 22), (cx + side * 178, gy - 46),
+             (cx + side * 196, gy - 30), (cx + side * 172, gy + 6), (cx + side * 150, gy + 26),
+             (cx + side * 20, gy + 34)]
+        d.polygon([(x + side * 6, y + (6 if y > gy else -6)) for x, y in q], fill=outline)
+        d.polygon(q, fill=gold)
+        d.line([(cx + side * 24, gy + 2), (cx + side * 150, gy - 14), (cx + side * 176, gy - 36)],
+               fill=gold_light, width=8)
+        d.ellipse([cx + side * 186 - 18, gy - 56, cx + side * 186 + 18, gy - 20], fill=outline)
+        d.ellipse([cx + side * 186 - 13, gy - 51, cx + side * 186 + 13, gy - 25], fill=gold_light)
+    d.rounded_rectangle([cx - 44, gy - 22, cx + 44, gy + 46], radius=14, fill=outline)
+    d.rounded_rectangle([cx - 38, gy - 16, cx + 38, gy + 40], radius=11, fill=gold)
+    d.rounded_rectangle([cx - 38, gy - 16, cx + 38, gy - 2], radius=6, fill=gold_light)
+    d.ellipse([cx - 17, gy - 5, cx + 17, gy + 29], fill=outline)
+    d.ellipse([cx - 13, gy - 1, cx + 13, gy + 25], fill=ruby)
+    d.ellipse([cx - 7, gy + 2, cx + 1, gy + 10], fill=(255, 140, 120, 255))
+
+    # Grip: leather with a spiral wire wrap, and gold ferrules at each end.
+    g0, g1 = gy + 40, grip_end
+    d.rectangle([cx - 27, g0, cx + 27, g1], fill=outline)
+    d.rectangle([cx - 21, g0, cx + 21, g1], fill=(112, 56, 30, 255))
+    d.rectangle([cx - 21, g0, cx - 10, g1], fill=(140, 74, 40, 255))
+    for y in range(int(g0 + 14), int(g1 - 6), 18):
+        d.line([(cx - 21, y), (cx + 21, y + 10)], fill=(66, 30, 16, 255), width=6)
+        d.line([(cx - 21, y - 2), (cx + 21, y + 8)], fill=(196, 150, 70, 255), width=2)
+    for fy in (g0, g1 - 10):
+        d.rounded_rectangle([cx - 31, fy - 4, cx + 31, fy + 14], radius=6, fill=outline)
+        d.rounded_rectangle([cx - 26, fy, cx + 26, fy + 10], radius=4, fill=gold)
+
+    # Pommel: a faceted gold disc with a ruby.
+    d.ellipse([cx - 50, pommel_y - 48, cx + 50, pommel_y + 50], fill=outline)
+    d.ellipse([cx - 43, pommel_y - 41, cx + 43, pommel_y + 43], fill=gold)
+    d.pieslice([cx - 43, pommel_y - 41, cx + 43, pommel_y + 43], 180, 315, fill=gold_light)
+    d.ellipse([cx - 30, pommel_y - 28, cx + 30, pommel_y + 30], fill=gold_dark)
+    d.ellipse([cx - 22, pommel_y - 20, cx + 22, pommel_y + 22], fill=ruby)
+    d.ellipse([cx - 12, pommel_y - 14, cx + 0, pommel_y - 2], fill=(255, 140, 120, 255))
+
     img = img.rotate(-40, resample=Image.BICUBIC, center=(cx, 470))
+    img = img.resize((int(W * 0.94), int(W * 0.94)), Image.LANCZOS)
+    canvas = Image.new('RGBA', (W, W), (0, 0, 0, 0))
+    canvas.paste(img, ((W - img.width) // 2 + 6, (W - img.height) // 2 + 14))
+    img = canvas
     shadow = img.split()[3].filter(ImageFilter.GaussianBlur(14))
     sh = Image.new('RGBA', (W, W), (0, 0, 0, 0))
     sh.putalpha(shadow.point(lambda v: int(v * 0.7)))
