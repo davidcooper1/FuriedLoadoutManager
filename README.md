@@ -116,6 +116,12 @@ Copy this folder into `World of Warcraft\_retail_\Interface\AddOns\FuriedLoadout
 - `SearchCategories.lua`: data for the search's categories (Defensives, Crowd Control)
 - `API.lua`: the public API (`FuriedLoadoutManagerAPI`)
 
+## Development and releases
+
+- Work happens on the `dev` branch; changes reach `main` through pull requests.
+- Each push to `main` runs `.github/workflows/draft-release.yml`, which drafts a GitHub release for the version in the TOC (`v<version>`) with a generated changelog (commits since the last published release, plus GitHub's pull request notes). A new push replaces the draft for the same version; published versions are left alone, so bump `## Version` for each release. Review and publish the draft by hand (publishing creates the tag, which can also trigger CurseForge packaging).
+- It can also be run by hand from the Actions tab (Draft release → Run workflow).
+
 ## License
 
 MIT. See [LICENSE](LICENSE).

@@ -1,0 +1,85 @@
+# Drafts a GitHub release whenever main changes (e.g. a pull request from dev is merged),
+# for the version in FuriedLoadoutManager.toc, with an auto-generated changelog. Review and
+# publish the draft by hand; publishing creates the tag.
+#
+# - One draft per version: a new push to main replaces the draft for the same version.
+# - A version that's already published is left alone (bump "## Version" in the TOC).
+name: Draft release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: draft-release
+  cancel-in-progress: false
+
+jobs:
+  draft-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Read version from the TOC
+        id: version
+        run: |
+          version=$(sed -n 's/^## Version:[[:space:]]*//p' FuriedLoadoutManager.toc | tr -d '\r' | head -n1)
+          if [ -z "$version" ]; then
+            echo "::error::No '## Version:' line in FuriedLoadoutManager.toc"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+      - name: Create or replace the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          # Existing release for this version (drafts included)?
+          existing=$(gh api "repos/$REPO/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$TAG\") | \"\(.id) \(.draft)\"" | head -n1)
+          if [ -n "$existing" ]; then
+            id=${existing%% *}
+            draft=${existing##* }
+            if [ "$draft" != "true" ]; then
+              echo "::notice::$TAG is already published. Bump '## Version' in FuriedLoadoutManager.toc for a new release."
+              exit 0
+            fi
+            echo "Replacing the existing draft for $TAG"
+            gh api -X DELETE "repos/$REPO/releases/$id"
+          fi
+
+          # Commits since the last published release, above GitHub's generated notes
+          # (which list merged pull requests and contributors).
+          previous=$(gh api "repos/$REPO/releases?per_page=100" \
+            --jq '[.[] | select(.draft == false)][0].tag_name // empty')
+          if [ -n "$previous" ] && git rev-parse -q --verify "refs/tags/$previous" >/dev/null; then
+            range="$previous..$GITHUB_SHA"
+            heading="Changes since $previous"
+          else
+            range="$GITHUB_SHA"
+            heading="Changes"
+          fi
+          {
+            echo "## $heading"
+            echo
+            git log --no-merges --pretty='- %s (%h)' "$range"
+            echo
+          } > notes.md
+
+          gh release create "$TAG" \
+            --repo "$REPO" \
+            --draft \
+            --target "$GITHUB_SHA" \
+            --title "$TAG" \
+            --notes-file notes.md \
+            --generate-notes
+          echo "::notice::Drafted $TAG"
