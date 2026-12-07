@@ -184,6 +184,12 @@ local function CheckApplied()
 	if not liveFingerprint then
 		return
 	end
+	-- On Blizzard's Starter Build no loadout is applied; leave the game's selection alone.
+	if C_ClassTalents.GetStarterBuildActive() then
+		store[specID] = { starter = true, fingerprint = liveFingerprint }
+		explicitConfigID = nil
+		return
+	end
 	local selected = ns.GetActiveConfigID(specID)
 	local stored = store[specID]
 

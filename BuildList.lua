@@ -162,8 +162,29 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 		bottomDivider:SetColorTexture(self.accent[1], self.accent[2], self.accent[3], ACCENT_LINE_ALPHA)
 	end
 
+	-- Blizzard's Starter Build, fixed above the bottom line (always visible, not scrolled).
+	local starterRow = CreateFrame("Button", nil, self, "FuriedLoadoutManagerRowTemplate")
+	starterRow:SetPoint("BOTTOMLEFT", bottomDivider, "BOTTOMLEFT", -4, 4)
+	starterRow:SetPoint("BOTTOMRIGHT", bottomDivider, "BOTTOMRIGHT", -8, 4)
+	starterRow:RegisterForClicks("LeftButtonUp")
+	starterRow:SetScript("OnClick", function() self:OnStarterRowClicked() end)
+	starterRow:SetScript("OnEnter", function(row) self:ShowStarterTooltip(row) end)
+	starterRow:SetScript("OnLeave", GameTooltip_Hide)
+	starterRow:Hide()
+	self.StarterRow = starterRow
+
 	-- Same right inset as before (-18 from the panel's edge): room for the scroll bar.
-	scrollBox:SetPoint("BOTTOMRIGHT", bottomDivider, "TOPRIGHT", -8, 4)
+	-- The bottom follows the Starter Build row when it's shown (see UpdateStarterRow).
+	self.UpdateScrollBoxBottom = function(starterShown)
+		scrollBox:ClearAllPoints()
+		scrollBox:SetPoint("TOPLEFT", divider, "BOTTOMLEFT", -4, -4)
+		if starterShown then
+			scrollBox:SetPoint("BOTTOMRIGHT", starterRow, "TOPRIGHT", 0, 2)
+		else
+			scrollBox:SetPoint("BOTTOMRIGHT", bottomDivider, "TOPRIGHT", -8, 4)
+		end
+	end
+	self.UpdateScrollBoxBottom(false)
 
 	local scrollBar = CreateFrame("EventFrame", nil, self, "MinimalScrollBar")
 	scrollBar:SetPoint("TOPLEFT", scrollBox, "TOPRIGHT", 2, 0)
@@ -205,6 +226,13 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 	-- commit started from as applied. When the commit saves into a loadout opened here, we
 	-- record that loadout as applied ourselves once the commit finishes (see FinishPendingApply).
 	hooksecurefunc(talentsFrame, "CommitConfig", function()
+		-- A build staged here (preview or import) committed while on the Starter Build
+		-- leaves it, as deviating from it by hand does; Blizzard unflags it once the commit
+		-- completes. (Set only now: unflagging with nothing staged would leave it at once.)
+		if (self.editingConfigID or self.importStaged) and C_ClassTalents.GetStarterBuildActive() then
+			self.talentsFrame.unflagStarterBuildAfterNextCommit = true
+		end
+		self.importStaged = false
 		local selectedConfigID = self.talentsFrame.LoadSystem:GetSelectionID()
 		if self.editingConfigID and selectedConfigID == self.editingConfigID then
 			self:OnOpenedLoadoutCommitting(selectedConfigID)
@@ -435,6 +463,7 @@ end
 -- Drop whatever is open here (queued loads, staged changes) and show the applied build.
 function BuildListMixin:ReturnToApplied()
 	self:EndRestoreHold()
+	self.importStaged = false
 	local talentsFrame = self.talentsFrame
 	self:CancelQueuedLoad()
 	self.applyAfterLoadKey = nil
@@ -540,6 +569,9 @@ end
 
 -- The target that's applied (configID, entryKey).
 function BuildListMixin:GetAppliedTarget()
+	if self:IsStarterBuildApplied() then
+		return nil, nil -- no loadout is applied
+	end
 	local configID = ns.GetActiveConfigID(self:GetSpecID())
 	if not configID then
 		return nil, nil
@@ -549,6 +581,9 @@ function BuildListMixin:GetAppliedTarget()
 end
 
 function BuildListMixin:IsAppliedLoadout(configID)
+	if self:IsStarterBuildApplied() then
+		return false
+	end
 	return configID ~= nil and configID == ns.GetActiveConfigID(self:GetSpecID())
 end
 
@@ -1699,6 +1734,7 @@ function BuildListMixin:StageImportedBuild(importString)
 	end)
 	talentsFrame.isConfigReadyToApply = false
 	self.editsMade = true
+	self.importStaged = true
 	talentsFrame:UpdateConfigButtonsState()
 	self:QueueRefresh()
 	ns.Debug("imported build staged", staged)
@@ -1706,6 +1742,106 @@ function BuildListMixin:StageImportedBuild(importString)
 		UIErrorsFrame:AddExternalErrorMessage("Some of the loadout's talents couldn't be learned.")
 	end
 	return true
+end
+
+--------------------------------------------------------------------------------
+-- Starter Build (Blizzard's recommended build for the spec, which follows its next
+-- recommended talent as you level). It can't be previewed: the game only exposes it by
+-- switching to it. Double-click switches, as picking it in Blizzard's dropdown does.
+--------------------------------------------------------------------------------
+
+local STARTER_BUILD_ID = Constants.TraitConsts.STARTER_BUILD_TRAIT_CONFIG_ID
+
+-- Starter Build is applied (and not about to be left after a change into a loadout).
+function BuildListMixin:IsStarterBuildApplied()
+	return C_ClassTalents.GetStarterBuildActive() and not self.talentsFrame.unflagStarterBuildAfterNextCommit
+end
+
+function BuildListMixin:UpdateStarterRow()
+	local row = self.StarterRow
+	local available = not self:IsInspecting() and C_ClassTalents.GetHasStarterBuild()
+	if row:IsShown() ~= (available and true or false) then
+		row:SetShown(available)
+		self.UpdateScrollBoxBottom(available)
+	end
+	if not available then
+		return
+	end
+	local applied = self:IsStarterBuildApplied()
+	local accent = self.accent or { 1, 0.82, 0 }
+	SetPanelFont(row.Text, "GameFontHighlightSmall", ROW_FONT_SIZE)
+	row.Text:SetText(TALENT_FRAME_DROP_DOWN_STARTER_BUILD or "Starter Build")
+	if applied then
+		row.Text:SetTextColor(unpack(self.accentText or accent))
+	else
+		row.Text:SetTextColor(BLUE_FONT_COLOR:GetRGB()) -- Blizzard's dropdown color for it
+	end
+	row.SelectedBar:SetColorTexture(accent[1], accent[2], accent[3], 1)
+	row.Selected:SetColorTexture(accent[1], accent[2], accent[3], ACCENT_TINT_ALPHA)
+	row.SelectedBar:SetShown(applied)
+	-- Shown in the tree: applied with nothing else opened.
+	row.Selected:SetShown(applied and not self.editingConfigID and not self.queuedLoadFunc
+		and not self.talentsFrame:HasAnyConfigChanges())
+	local busy = self:IsChangingTalents()
+	row:SetEnabled(not busy)
+	row:SetAlpha(busy and 0.5 or 1)
+end
+
+function BuildListMixin:ShowStarterTooltip(row)
+	GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
+	GameTooltip_SetTitle(GameTooltip, TALENT_FRAME_DROP_DOWN_STARTER_BUILD or "Starter Build")
+	if TALENT_FRAME_DROP_DOWN_STARTER_BUILD_TOOLTIP then
+		GameTooltip_AddNormalLine(GameTooltip, TALENT_FRAME_DROP_DOWN_STARTER_BUILD_TOOLTIP)
+	end
+	GameTooltip_AddBlankLineToTooltip(GameTooltip)
+	if self:IsStarterBuildApplied() then
+		GameTooltip_AddInstructionLine(GameTooltip, "Click: show it in the tree")
+	else
+		GameTooltip_AddInstructionLine(GameTooltip, "Double-click: switch to it")
+		GameTooltip_AddDisabledLine(GameTooltip, "It can't be previewed before switching.")
+	end
+	GameTooltip:Show()
+end
+
+function BuildListMixin:OnStarterRowClicked()
+	if self:IsChangingTalents() then
+		return
+	end
+	local now = GetTime()
+	local isDoubleClick = self.lastClickKey == "starter"
+		and self.lastClickTime and (now - self.lastClickTime) <= DOUBLE_CLICK_SECONDS
+	self.lastClickKey = isDoubleClick and nil or "starter"
+	self.lastClickTime = not isDoubleClick and now or nil
+	if self:IsStarterBuildApplied() then
+		-- Applied: like clicking the applied build, close whatever is open.
+		self:ConfirmDiscardChanges(function() self:ReturnToApplied() end)
+		return
+	end
+	if isDoubleClick then
+		self:ApplyStarterBuild()
+	end
+end
+
+-- Switch to the Starter Build, as picking it in Blizzard's dropdown does.
+function BuildListMixin:ApplyStarterBuild()
+	local talentsFrame = self.talentsFrame
+	if not C_ClassTalents.GetHasStarterBuild() then
+		return
+	end
+	self:ConfirmDiscardChanges(function()
+		self:ReturnToApplied()
+		self:QueueLoad(STARTER_BUILD_ID, nil, function()
+			self.editingConfigID = nil
+			self.editingEntry = nil
+			self.editsMade = false
+			self.importStaged = false
+			talentsFrame.LoadSystem:SetSelectionID(STARTER_BUILD_ID)
+			local autoApply = true
+			talentsFrame:LoadConfigInternal(STARTER_BUILD_ID, autoApply)
+			ns.Debug("starter build: switching")
+			self:QueueRefresh()
+		end)
+	end, function() self:QueueRefresh() end)
 end
 
 -- "+ New Loadout" is unavailable at Blizzard's loadout limit and during talent changes.
@@ -1776,6 +1912,7 @@ function BuildListMixin:Refresh()
 		self.listSignature = nil -- redraw every row in the new colors
 	end
 	self:UpdateNewLoadoutButton()
+	self:UpdateStarterRow()
 	local loadouts = ns.GetBlizzardLoadouts(specID)
 
 	self:UpdateConfirmedApplied()

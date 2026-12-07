@@ -2,7 +2,7 @@
 
 A retail World of Warcraft addon for storing more talent builds than the default client allows.
 
-## Current state (v0.10.0)
+## Current state (v0.11.0)
 
 - Adds a scrollable **Loadouts** panel on the left of the Talents tab. While that tab is showing, the window is widened by the panel's width and the tree is shifted right, so the panel never covers talent nodes. Other tabs and inspect use Blizzard's normal layout.
 - Lists the current spec's Blizzard loadouts. The applied build has a gold bar; the build the tree is currently showing has a tinted background.
@@ -22,6 +22,10 @@ A retail World of Warcraft addon for storing more talent builds than the default
 ## New Loadout
 
 **+ New Loadout** at the bottom of the panel opens a dialog in the style of Blizzard's loadout dialogs: a name, then **Copy Loadout** (the talents shown in the tree, including a previewed build that isn't applied) or **Import** (paste a string; it's checked as you type: invalid strings, strings for another spec or an older tree are refused, and strings that may be missing talents are flagged). Save creates the loadout through Blizzard's import, which then loads it, as the dropdown's Import does. It's unavailable at Blizzard's loadout limit and during talent changes.
+
+## Starter Build
+
+When the spec has one, Blizzard's **Starter Build** sits at the bottom of the panel, above the line, outside the scrolling list. Double-click switches to it as Blizzard's dropdown does (it can't be previewed: the game only exposes it by switching). Applying a build from the panel while on it leaves it, like deviating from it by hand.
 
 ## Import and Copy
 
@@ -51,7 +55,7 @@ A build is a Blizzard loadout's `configID` plus, for a variation, its `variation
 | Function | Returns |
 | --- | --- |
 | `GetBuilds([specID])` | Array of builds for a spec (default: current), in panel order. Each is a new table: `configID`, `variationID`, `name`, `parentName` (variations), `isVariation`, `isApplied`, `specID`. |
-| `GetAppliedBuild([specID])` | `configID, variationID, isKnown`. `configID` is nil on Blizzard's Default Loadout; `isKnown` is false if the applied loadout's talents were edited and match none of its builds. |
+| `GetAppliedBuild([specID])` | `configID, variationID, isKnown, isStarterBuild`. On Blizzard's Starter Build: `nil, nil, true, true`. `configID` is nil on Blizzard's Default Loadout; `isKnown` is false if the applied loadout's talents were edited and match none of its builds. |
 | `FindBuild(name, [specID])` | `configID, variationID` for a build name (case-insensitive); a variation can also be given as `"Loadout/Variation"`. |
 | `CanApplyBuild(configID, [variationID])` | `ok, reason`. Current spec only; not in combat or during another talent change. |
 | `ApplyBuild(configID, [variationID])` | `true` once the change has started (or nothing needed changing), else `false, reason`. With the talent window open this is the same as double-clicking the build; with it closed the addon applies it directly. |

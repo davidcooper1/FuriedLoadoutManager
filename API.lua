@@ -101,6 +101,9 @@ end
 -- talents were edited outside the addon and match none of its builds.
 function API.GetAppliedBuild(specID)
 	specID = specID or CurrentSpecID()
+	if specID == CurrentSpecID() and C_ClassTalents.GetStarterBuildActive() then
+		return nil, nil, true, true -- Blizzard's Starter Build (4th value: isStarterBuild)
+	end
 	local configID = ns.GetActiveConfigID(specID)
 	if not configID then
 		return nil, nil, false
@@ -262,6 +265,11 @@ local function FinishHeadless(success, reason)
 	local variationID = ns.ToVariationID(state.entryKey)
 
 	if success then
+		-- Leaving Blizzard's Starter Build for a loadout (as its talent frame does once a
+		-- load completes; nothing is staged now, so unflagging can't drop changes).
+		if C_ClassTalents.GetStarterBuildActive() then
+			C_ClassTalents.SetStarterBuildActive(false)
+		end
 		local record = ns.GetLoadoutRecord(state.configID)
 		if record and state.entryKey then
 			record.active = state.entryKey
