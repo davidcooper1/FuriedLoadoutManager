@@ -141,6 +141,18 @@ ns.DAMAGE_REDUCTION_PATTERNS = {
 	"reduc.-damage dealt to you",
 }
 
+-- Absorbs (shields that soak damage, on you or allies) count, but not "heal absorbs"
+-- (debuffs that soak healing). Sentences with "absorb" match unless one of these does.
+ns.ABSORB_EXCLUDE_PATTERNS = {
+	-- "healing", not "heal%a*": "maximum health" must not count.
+	"absorbs? the next .-healing",
+	"healing absorb",
+	"heal absorb",
+	"absorbs? .-healing received",
+	"absorbs? .-healing done",
+	"absorbs? [%d,%.]+%%? of .-healing",
+}
+
 -- Armor gains (more armor reduces physical damage taken): a sentence with "armor" and one
 -- of these, but none of ARMOR_EXCLUDE_WORDS (effects on enemies' armor).
 ns.ARMOR_GAIN_WORDS = { "increas", "bonus", "grant", "gain", "additional", "%" }

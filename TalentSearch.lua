@@ -177,9 +177,22 @@ local function Sentences(description)
 	return (text .. "."):gmatch("[^%.\n]+")
 end
 
+-- A damage absorb (shield), not a heal absorb.
+local function GrantsAbsorb(sentence)
+	if not sentence:find("absorb", 1, true) then
+		return false
+	end
+	for _, pattern in ipairs(ns.ABSORB_EXCLUDE_PATTERNS) do
+		if sentence:find(pattern) then
+			return false
+		end
+	end
+	return true
+end
+
 local function DescribesDamageReduction(description)
 	for sentence in Sentences(description) do
-		if GainsArmor(sentence) then
+		if GainsArmor(sentence) or GrantsAbsorb(sentence) then
 			return true
 		end
 		for _, pattern in ipairs(ns.DAMAGE_REDUCTION_PATTERNS) do
