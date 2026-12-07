@@ -133,13 +133,9 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 		searchBox.Instructions:SetText("Search Loadouts")
 	end
 	self.SearchBox = searchBox
-	-- Blizzard re-places its search box after inspecting; keep it in the dropdown's spot.
+	-- Blizzard re-places its search box when inspecting starts or ends.
 	hooksecurefunc(talentsFrame, "SetSearchBoxDefaultPosition", function()
-		if self.isExpanded and not self.movingTalentSearch then
-			self.movingTalentSearch = true
-			self:UpdateTalentSearchPosition(true)
-			self.movingTalentSearch = false
-		end
+		self:UpdateTalentSearchPosition(self.isExpanded)
 	end)
 	-- Blizzard's talent search box (under the tree) only says "Search"; tell them apart.
 	local talentSearch = talentsFrame.SearchBox
@@ -400,28 +396,34 @@ function BuildListMixin:UpdateLayout()
 	end
 end
 
--- With the loadout dropdown hidden, Blizzard's talent search box moves into its spot.
--- Blizzard positions the box next to the dropdown (SetSearchBoxDefaultPosition) and moves
--- it elsewhere when inspecting or using a gamepad; only its default spot is changed.
-local TALENT_SEARCH_LEFT_OFFSET = 8 -- its border art reaches past its left edge
+-- With the loadout dropdown hidden, the addon's own talent search (TalentSearch.lua) sits
+-- in its spot, and Blizzard's search box is hidden (invisible and unclickable, left in
+-- place). Only in Blizzard's default layout: when inspecting or using a gamepad, Blizzard
+-- moves its box elsewhere, and it's left alone.
+local TALENT_SEARCH_LEFT_OFFSET = 8 -- the box's border art reaches past its left edge
 
 function BuildListMixin:UpdateTalentSearchPosition(expand)
 	local talentsFrame = self.talentsFrame
-	local searchBox = talentsFrame.SearchBox
+	local blizzardBox = talentsFrame.SearchBox
 	local loadSystem = talentsFrame.LoadSystem
-	if not searchBox or not loadSystem then
+	if not blizzardBox or not loadSystem then
 		return
 	end
-	local _, relativeTo = searchBox:GetPoint(1)
-	if relativeTo ~= loadSystem then
-		return -- inspecting or gamepad layout: Blizzard's own placement
+	if not self.TalentSearch then
+		self.TalentSearch = ns.CreateTalentSearch(self, talentsFrame)
+		self.TalentSearch.SearchBox:SetPoint("LEFT", loadSystem, "LEFT", TALENT_SEARCH_LEFT_OFFSET, 0)
 	end
-	searchBox:ClearAllPoints()
-	if expand then
-		searchBox:SetPoint("LEFT", loadSystem, "LEFT", TALENT_SEARCH_LEFT_OFFSET, 0)
-	else
-		talentsFrame:SetSearchBoxDefaultPosition()
+	local _, relativeTo = blizzardBox:GetPoint(1)
+	local useOwn = expand and relativeTo == loadSystem and not talentsFrame:IsInspecting()
+	blizzardBox:SetAlpha(useOwn and 0 or 1)
+	blizzardBox:EnableMouse(not useOwn)
+	if useOwn then
+		blizzardBox:ClearFocus()
+		if talentsFrame.SearchPreviewContainer then
+			talentsFrame.SearchPreviewContainer:Hide()
+		end
 	end
+	self.TalentSearch:SetShown(useOwn)
 end
 
 local REFRESH_EVENTS = {
