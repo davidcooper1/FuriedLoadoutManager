@@ -2,7 +2,7 @@
 
 A retail World of Warcraft addon for storing more talent builds than the default client allows.
 
-## Current state (v0.13.8)
+## Current state (v0.14.0)
 
 - Adds a scrollable **Loadouts** panel on the left of the Talents tab. While that tab is showing, the window is widened by the panel's width and the tree is shifted right, so the panel never covers talent nodes. Other tabs and inspect use Blizzard's normal layout.
 - Lists the current spec's Blizzard loadouts. The applied build has a gold bar; the build the tree is currently showing has a tinted background.
@@ -32,7 +32,9 @@ The search box above the list filters it by name (case-insensitive). A variation
 While the panel is shown, the talent search box (where the loadout dropdown was) is the addon's own, built from Blizzard's search templates and marking matches on the tree with Blizzard's markers. Blizzard's search box is hidden, and its search code isn't used or changed. (When inspecting or using a gamepad, Blizzard's is used.)
 
 - **Fuzzy, ranked:** exact name, then names starting with the search, containing it, initials (`dt` → Divine Toll), word starts, a typo per word (`divne tol`), letters in order (`dvntl`), then descriptions. The preview under the box lists the best name matches first.
-- **Damage Reduction:** `dr`, `damage reduction`, `defensive(s)` or `mitigation`, or the **Damage Reduction** suggestion under the empty box (next to Blizzard's **Missing from action bar**, which still works), marks talents that reduce damage taken, grant armor or damage absorbs (not heal absorbs), or make a defensive cooldown prevent more damage (stronger, longer, more often, or an absorb); other effects tied to one, like extra healing taken while it's active, don't count. Found from talent descriptions (English client) plus a list of each class's defensive cooldowns (`Defensives.lua`, names read from the game); talents that don't say so can be added there.
+- **Defensives:** `dr`, `damage reduction`, `defensive(s)` or `mitigation`, or the **Defensives** suggestion under the empty box (next to Blizzard's **Missing from action bar**, which still works), marks talents that reduce damage taken, grant armor or damage absorbs (not heal absorbs, nor effects triggered by an absorb), or make a defensive cooldown prevent more damage (stronger, longer, more often); other effects tied to one, like extra healing taken while it's active, don't count.
+- **Crowd Control:** `cc` or `crowd control`, or the **Crowd Control** suggestion, marks talents that teach a crowd control ability (stuns, incapacitates, disorients, fears, roots, silences, knockbacks, grips, ...), make one last longer or reach more, or bring one back sooner. Slows and interrupts don't count, nor crowd control on you (immunities, shorter effects on you).
+- Both are found from talent descriptions (English client) plus per-class lists of defensive cooldowns and crowd control abilities (`Defensives.lua`, names read from the game); talents that don't say so plainly can be added there.
 
 ## Starter Build
 

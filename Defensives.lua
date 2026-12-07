@@ -181,3 +181,149 @@ ns.DEFENSIVE_IMPROVEMENT_PATTERNS = {
 	"absorb",                   -- shields prevent damage
 	"immun",
 }
+
+--------------------------------------------------------------------------------
+-- Crowd Control category: talents that teach a crowd control ability, make one last
+-- longer, or bring it back sooner. Hard crowd control, roots, silences and knockbacks;
+-- slows and interrupts aren't counted.
+--------------------------------------------------------------------------------
+
+-- Crowd control abilities, by class (names read from the game at runtime).
+ns.CROWD_CONTROL_SPELLS = {
+	DEATHKNIGHT = {
+		221562, -- Asphyxiate
+		49576,  -- Death Grip
+		108199, -- Gorefiend's Grasp
+		207167, -- Blinding Sleet
+	},
+	DEMONHUNTER = {
+		179057, -- Chaos Nova
+		217832, -- Imprison
+		211881, -- Fel Eruption
+		207684, -- Sigil of Misery
+		202137, -- Sigil of Silence
+		202138, -- Sigil of Chains
+	},
+	DRUID = {
+		33786,  -- Cyclone
+		339,    -- Entangling Roots
+		102359, -- Mass Entanglement
+		5211,   -- Mighty Bash
+		99,     -- Incapacitating Roar
+		2637,   -- Hibernate
+		132469, -- Typhoon
+		22570,  -- Maim
+		102793, -- Ursol's Vortex
+		78675,  -- Solar Beam
+	},
+	EVOKER = {
+		360806, -- Sleep Walk
+		358385, -- Landslide
+		357214, -- Wing Buffet
+		368970, -- Tail Swipe
+	},
+	HUNTER = {
+		187650, -- Freezing Trap
+		19577,  -- Intimidation
+		109248, -- Binding Shot
+		213691, -- Scatter Shot
+		186387, -- Bursting Shot
+		1513,   -- Scare Beast
+	},
+	MAGE = {
+		118,    -- Polymorph
+		122,    -- Frost Nova
+		113724, -- Ring of Frost
+		31661,  -- Dragon's Breath
+		157981, -- Blast Wave
+		383121, -- Mass Polymorph
+	},
+	MONK = {
+		119381, -- Leg Sweep
+		115078, -- Paralysis
+		116844, -- Ring of Peace
+		198898, -- Song of Chi-Ji
+	},
+	PALADIN = {
+		853,    -- Hammer of Justice
+		20066,  -- Repentance
+		115750, -- Blinding Light
+		10326,  -- Turn Evil
+	},
+	PRIEST = {
+		8122,   -- Psychic Scream
+		605,    -- Mind Control
+		9484,   -- Shackle Undead
+		64044,  -- Psychic Horror
+		88625,  -- Holy Word: Chastise
+		15487,  -- Silence
+	},
+	ROGUE = {
+		6770,   -- Sap
+		2094,   -- Blind
+		1833,   -- Cheap Shot
+		408,    -- Kidney Shot
+		1776,   -- Gouge
+	},
+	SHAMAN = {
+		51514,  -- Hex
+		192058, -- Capacitor Totem
+		51490,  -- Thunderstorm
+		51485,  -- Earthgrab Totem
+	},
+	WARLOCK = {
+		5782,   -- Fear
+		5484,   -- Howl of Terror
+		6789,   -- Mortal Coil
+		30283,  -- Shadowfury
+		710,    -- Banish
+		6358,   -- Seduction
+		89766,  -- Axe Toss
+	},
+	WARRIOR = {
+		107570, -- Storm Bolt
+		5246,   -- Intimidating Shout
+		46968,  -- Shockwave
+	},
+}
+
+-- Talents that are crowd control but whose descriptions the patterns below miss.
+ns.CROWD_CONTROL_TALENT_SPELLS = {
+}
+
+-- Lowercased description patterns for applying crowd control (English client), checked
+-- on a sentence's effect (conditions like "when you are stunned" set aside).
+ns.CROWD_CONTROL_PATTERNS = {
+	"stun", "incapacitat", "disorient", "fear", "horrif", "root", "silenc", "sleep",
+	"polymorph", "knock", "charm", "banish", "cyclone", "paraly", "frozen in place",
+	"immobiliz", "hex", "blind", "sap", "gouge", "pull", "grip", "into place", "trap",
+}
+
+-- Sentences about crowd control on you (immunity, breaking free, shorter effects on
+-- you) don't count.
+ns.CROWD_CONTROL_EXCLUDE_WORDS = {
+	"immun", "remov", "break", "free from", "on you", "you are", "you're", "against you",
+	"reduces the duration of", "dispel", "trapping", "trap door",
+}
+
+-- What makes a sentence that names a crowd control ability a longer one or one that comes
+-- back sooner.
+ns.CROWD_CONTROL_IMPROVEMENT_PATTERNS = {
+	"cooldown.-reduc",
+	"reduc.-cooldown",
+	"cooldown.-decreas",
+	"recharge",
+	"additional charge",
+	"charges",
+	"increases? the duration",
+	"increases? its duration",
+	"duration is increased",
+	"duration increased",
+	"duration by %d",
+	"extends? .-duration",
+	"duration.-extended",
+	"lasts? .-longer",
+	"%d+ sec longer",
+	"radius", "range",            -- reaches more targets
+	"additional target", "affects? %d",
+}

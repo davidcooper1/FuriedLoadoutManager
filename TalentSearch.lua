@@ -15,17 +15,36 @@ local _, ns = ...
 --   first); initials ("dt" -> Divine Toll); every word is the start of a name word;
 --   every word is in the name allowing a typo; the letters appear in order
 --   ("dvntl" -> Divine Toll); then the search found in the description.
--- "dr", "damage reduction", "defensive(s)" or "mitigation" (or the suggestion under the
--- box) list talents that reduce damage taken or improve defensive cooldowns.
+-- Categories (suggestions under the empty box, or typed): "Defensives" ("dr", "damage
+-- reduction", "defensive(s)", "mitigation") lists talents that reduce damage taken or make
+-- defensive cooldowns prevent more; "Crowd Control" ("cc") lists talents that teach a
+-- crowd control ability, lengthen one or bring it back sooner.
 --------------------------------------------------------------------------------
 
 local MatchType = SpellSearchUtil.MatchType
 
-local DR_TEXT = "Damage Reduction"
-local DR_ALIASES = {
-	["dr"] = true, ["damage reduction"] = true, ["damage reductions"] = true,
-	["defensive"] = true, ["defensives"] = true, ["mitigation"] = true,
+-- Categories offered under the empty box (next to Blizzard's "Missing from action bar"),
+-- also found by typing one of their aliases.
+local CATEGORIES = {
+	dr = {
+		text = "Defensives",
+		aliases = { "dr", "damage reduction", "damage reductions", "defensive", "defensives", "mitigation" },
+		field = "isDR",
+	},
+	cc = {
+		text = "Crowd Control",
+		aliases = { "cc", "crowd control", "crowd controls", "control" },
+		field = "isCC",
+	},
 }
+local CATEGORY_ORDER = { "dr", "cc" }
+local ALIAS_TO_CATEGORY = {}
+for key, category in pairs(CATEGORIES) do
+	for _, alias in ipairs(category.aliases) do
+		ALIAS_TO_CATEGORY[alias] = key
+	end
+	ALIAS_TO_CATEGORY[category.text:lower()] = key
+end
 local PREVIEW_ENTRIES = 6
 local MIN_PREVIEW_SCORE = 400 -- name matches only in the preview, as Blizzard's
 
@@ -41,7 +60,7 @@ local SCORE_TYPO = 600
 local SCORE_SUBSEQUENCE = 400
 local SCORE_DESCRIPTION = 300
 local SCORE_DESCRIPTION_WORDS = 250
-local SCORE_DR = 650
+local SCORE_CATEGORY = 650
 
 --------------------------------------------------------------------------------
 -- Text helpers
@@ -125,8 +144,13 @@ local function SubsequenceScore(query, name, wordStarts)
 	return math.min(1, score / (ql * 4))
 end
 
+-- The category a search names ("dr", "cc", ...), or nil.
+local function CategoryFor(text)
+	return text and ALIAS_TO_CATEGORY[Normalize(text)] or nil
+end
+
 local function IsAlias(text)
-	return DR_ALIASES[Normalize(text)] == true
+	return CategoryFor(text) ~= nil
 end
 
 --------------------------------------------------------------------------------
@@ -263,6 +287,88 @@ local function IsDamageReduction(entry)
 end
 
 --------------------------------------------------------------------------------
+-- Crowd control classification
+--------------------------------------------------------------------------------
+
+local crowdControlNames, crowdControlSpellIDs
+
+local function GetCrowdControlNames()
+	if crowdControlNames then
+		return crowdControlNames, crowdControlSpellIDs
+	end
+	crowdControlNames, crowdControlSpellIDs = {}, {}
+	for _, spells in pairs(ns.CROWD_CONTROL_SPELLS) do
+		for _, spellID in ipairs(spells) do
+			crowdControlSpellIDs[spellID] = true
+			local name = C_Spell.GetSpellName(spellID)
+			if name and name ~= "" then
+				crowdControlNames[name:lower()] = true
+			end
+		end
+	end
+	return crowdControlNames, crowdControlSpellIDs
+end
+
+local function HasAnyWord(text, words)
+	for _, word in ipairs(words) do
+		if text:find(word, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+-- A sentence that applies crowd control (not one about crowd control on you).
+local function AppliesCrowdControl(sentence)
+	local effect = WithoutConditions(sentence)
+	if HasAnyWord(effect, ns.CROWD_CONTROL_EXCLUDE_WORDS) then
+		return false
+	end
+	for _, word in ipairs(ns.CROWD_CONTROL_PATTERNS) do
+		if effect:find("%f[%a]" .. word) then
+			return true
+		end
+	end
+	return false
+end
+
+-- A sentence that names a crowd control ability and makes it last longer, come back
+-- sooner or reach more.
+local function ImprovesCrowdControl(sentence, ownName)
+	local names = GetCrowdControlNames()
+	for name in pairs(names) do
+		if name ~= ownName and sentence:find(name, 1, true) then
+			for _, pattern in ipairs(ns.CROWD_CONTROL_IMPROVEMENT_PATTERNS) do
+				if sentence:find(pattern) then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+local function IsCrowdControl(entry)
+	local names, spellIDs = GetCrowdControlNames()
+	if entry.spellID and (spellIDs[entry.spellID] or ns.CROWD_CONTROL_TALENT_SPELLS[entry.spellID]) then
+		return true
+	end
+	if names[entry.lname] then
+		return true -- the talent is a crowd control ability
+	end
+	local description = entry.description or ""
+	if description == "" then
+		return false
+	end
+	for sentence in Sentences(description) do
+		if AppliesCrowdControl(sentence) or ImprovesCrowdControl(sentence, entry.lname) then
+			return true
+		end
+	end
+	return false
+end
+
+--------------------------------------------------------------------------------
 -- Talent index
 --------------------------------------------------------------------------------
 
@@ -310,6 +416,7 @@ local function BuildEntry(configID, entryID)
 	entry.initials = table.concat(initials)
 	entry.ldescription = Normalize(entry.description)
 	entry.isDR = IsDamageReduction(entry)
+	entry.isCC = IsCrowdControl(entry)
 	return entry
 end
 
@@ -483,7 +590,10 @@ function SearchMixin:Init(panel, talentsFrame)
 	if notOnActionBarText then
 		preview:AddSuggestedResult(notOnActionBarText, function() self:ActivateSuggestion(notOnActionBarText, "actionbar") end)
 	end
-	preview:AddSuggestedResult(DR_TEXT, function() self:ActivateSuggestion(DR_TEXT, "dr") end)
+	for _, key in ipairs(CATEGORY_ORDER) do
+		local category = CATEGORIES[key]
+		preview:AddSuggestedResult(category.text, function() self:ActivateSuggestion(category.text, key) end)
+	end
 	self.SearchPreviewContainer = preview
 
 	self.mode = nil
@@ -572,11 +682,12 @@ end
 function SearchMixin:FindMatches(text, mode)
 	local index = self:GetIndex()
 	local results = {}
-	if mode == "dr" then
+	if CATEGORIES[mode] then
+		local field = CATEGORIES[mode].field
 		for nodeID, node in pairs(index) do
 			for _, entry in ipairs(node.entries) do
-				if entry.isDR then
-					table.insert(results, { nodeID = nodeID, entry = entry, score = SCORE_DR })
+				if entry[field] then
+					table.insert(results, { nodeID = nodeID, entry = entry, score = SCORE_CATEGORY })
 				end
 			end
 		end
@@ -626,7 +737,7 @@ function SearchMixin:ComputeMatchTypes()
 		return matchTypes
 	end
 	for _, result in ipairs(self:FindMatches(self.query, self.mode)) do
-		local matchType = self.mode == "dr" and MatchType.NameMatch or MatchTypeForScore(result.score)
+		local matchType = CATEGORIES[self.mode] and MatchType.NameMatch or MatchTypeForScore(result.score)
 		local current = matchTypes[result.nodeID]
 		if not current or matchType > current then
 			matchTypes[result.nodeID] = matchType
@@ -685,7 +796,7 @@ function SearchMixin:SetPreviewResultSearch(text)
 	end
 	local results
 	if IsAlias(text) then
-		results = self:FindMatches(nil, "dr")
+		results = self:FindMatches(nil, CategoryFor(text))
 	else
 		results = {}
 		for _, result in ipairs(self:FindMatches(text, "text")) do
@@ -731,7 +842,7 @@ function SearchMixin:SetFullResultSearch(text)
 	elseif TALENT_FRAME_SEARCH_NOT_ON_ACTIONBAR and Normalize(text) == Normalize(TALENT_FRAME_SEARCH_NOT_ON_ACTIONBAR) then
 		self.mode, self.query = "actionbar", nil
 	elseif IsAlias(text) then
-		self.mode, self.query = "dr", nil
+		self.mode, self.query = CategoryFor(text), nil
 	else
 		self.mode, self.query = "text", text
 	end
