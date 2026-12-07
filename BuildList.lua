@@ -98,8 +98,41 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 	-- Room on the right for the scroll bar. MinimalScrollBar is 8 wide but its arrow buttons
 	-- are 17 wide and centered on it, so they overhang 4.5px each side; this keeps them clear
 	-- of the 1px divider on the panel's right edge.
-	scrollBox:SetPoint("BOTTOMRIGHT", self, "BOTTOMRIGHT", -18, 6)
 	self.ScrollBox = scrollBox
+
+	-- "+ New Loadout" at the bottom, under a line like the title's.
+	local newButton = CreateFrame("Button", nil, self, "FuriedLoadoutManagerNewLoadoutButtonTemplate")
+	newButton:SetPoint("BOTTOMLEFT", self, "BOTTOMLEFT", 6, 6)
+	newButton:SetPoint("BOTTOMRIGHT", self, "BOTTOMRIGHT", -6, 6)
+	newButton.Text:SetText(TALENT_FRAME_DROP_DOWN_NEW_LOADOUT or "New Loadout")
+	newButton:SetMotionScriptsWhileDisabled(true)
+	newButton:SetScript("OnClick", function()
+		ns.ShowNewLoadoutDialog(self)
+	end)
+	newButton:SetScript("OnEnter", function(button)
+		GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
+		GameTooltip_SetTitle(GameTooltip, TALENT_FRAME_DROP_DOWN_NEW_LOADOUT or "New Loadout")
+		if button:IsEnabled() then
+			GameTooltip_AddNormalLine(GameTooltip, "Copy the talents shown in the tree, or import a loadout.")
+		else
+			GameTooltip_AddErrorLine(GameTooltip, button.disabledReason or "")
+		end
+		GameTooltip:Show()
+	end)
+	newButton:SetScript("OnLeave", GameTooltip_Hide)
+	self.NewLoadoutButton = newButton
+
+	local bottomDivider = self:CreateTexture(nil, "ARTWORK")
+	bottomDivider:SetPoint("BOTTOMLEFT", newButton, "TOPLEFT", 4, 4)
+	bottomDivider:SetPoint("BOTTOMRIGHT", newButton, "TOPRIGHT", -4, 4)
+	bottomDivider:SetHeight(1)
+	self.BottomDivider = bottomDivider
+	if self.accent then
+		bottomDivider:SetColorTexture(self.accent[1], self.accent[2], self.accent[3], ACCENT_LINE_ALPHA)
+	end
+
+	-- Same right inset as before (-18 from the panel's edge): room for the scroll bar.
+	scrollBox:SetPoint("BOTTOMRIGHT", bottomDivider, "TOPRIGHT", -8, 4)
 
 	local scrollBar = CreateFrame("EventFrame", nil, self, "MinimalScrollBar")
 	scrollBar:SetPoint("TOPLEFT", scrollBox, "TOPRIGHT", 2, 0)
@@ -1578,6 +1611,21 @@ function BuildListMixin:ReconcileRecords(specID, loadouts)
 	end
 end
 
+-- "+ New Loadout" is unavailable at Blizzard's loadout limit and during talent changes.
+function BuildListMixin:UpdateNewLoadoutButton()
+	local button = self.NewLoadoutButton
+	local reason
+	if not C_ClassTalents.CanCreateNewConfig() then
+		reason = TALENT_FRAME_NEW_LOADOUT_DISABLED_TOOLTIP or "You can't create more loadouts."
+	elseif self:IsChangingTalents() then
+		reason = "Talents are being changed."
+	end
+	button.disabledReason = reason
+	button:SetEnabled(reason == nil)
+	button.Text:SetFontObject(reason and "GameFontDisableSmall" or "GameFontHighlightSmall")
+	button.Plus:SetAlpha(reason and 0.4 or 1)
+end
+
 -- The accent color for the spec shown in the talent frame (see SPEC_ACCENTS).
 function BuildListMixin:GetSpecAccent()
 	local specID = self:GetSpecID()
@@ -1613,6 +1661,9 @@ function BuildListMixin:UpdateAccent()
 	self.accentText = { r + (1 - r) * mix, g + (1 - g) * mix, b + (1 - b) * mix }
 	self.Border:SetColorTexture(r, g, b, ACCENT_LINE_ALPHA)
 	self.Divider:SetColorTexture(r, g, b, ACCENT_LINE_ALPHA)
+	if self.BottomDivider then
+		self.BottomDivider:SetColorTexture(r, g, b, ACCENT_LINE_ALPHA)
+	end
 	self.Title:SetTextColor(unpack(self.accentText))
 	return true
 end
@@ -1622,6 +1673,7 @@ function BuildListMixin:Refresh()
 	if self:UpdateAccent() then
 		self.listSignature = nil -- redraw every row in the new colors
 	end
+	self:UpdateNewLoadoutButton()
 	local loadouts = ns.GetBlizzardLoadouts(specID)
 
 	self:UpdateConfirmedApplied()

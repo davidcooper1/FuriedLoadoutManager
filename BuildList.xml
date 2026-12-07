@@ -91,4 +91,36 @@
 		</HighlightTexture>
 	</Button>
 
+	<!-- The import text box in the New Loadout dialog (as Blizzard's import dialog's). -->
+	<ScrollFrame name="FuriedLoadoutManagerImportInputTemplate" inherits="InputScrollFrameTemplate" virtual="true">
+		<KeyValues>
+			<KeyValue key="maxLetters" value="1000" type="number"/>
+			<KeyValue key="instructions" value="HUD_CLASS_TALENTS_IMPORT_INSTRUCTIONS" type="global"/>
+			<KeyValue key="hideCharCount" value="true" type="boolean"/>
+		</KeyValues>
+	</ScrollFrame>
+
+	<!-- "+ New Loadout" at the bottom of the panel. -->
+	<Button name="FuriedLoadoutManagerNewLoadoutButtonTemplate" virtual="true">
+		<Size y="24"/>
+		<Layers>
+			<Layer level="ARTWORK">
+				<FontString parentKey="Plus" inherits="GameFontGreen" text="+">
+					<Anchors>
+						<Anchor point="LEFT" x="8" y="0"/>
+					</Anchors>
+				</FontString>
+				<FontString parentKey="Text" inherits="GameFontHighlightSmall" justifyH="LEFT" wordwrap="false">
+					<Anchors>
+						<Anchor point="LEFT" relativeKey="$parent.Plus" relativePoint="RIGHT" x="4" y="0"/>
+						<Anchor point="RIGHT" x="-4" y="0"/>
+					</Anchors>
+				</FontString>
+			</Layer>
+		</Layers>
+		<HighlightTexture>
+			<Color r="1" g="1" b="1" a="0.08"/>
+		</HighlightTexture>
+	</Button>
+
 </Ui>
