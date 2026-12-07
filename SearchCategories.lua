@@ -1,14 +1,20 @@
 local _, ns = ...
 
 --------------------------------------------------------------------------------
--- Data for the talent search's "Damage Reduction" filter (see TalentSearch.lua).
+-- Data for the talent search's categories (see TalentSearch.lua): Defensives and Crowd
+-- Control.
 --
 -- Most matches are found from each talent's own description in game (e.g. "reduces
--- damage taken", "take 10% less damage", "armor increased"). What the descriptions don't
--- say outright is which spells are defensive cooldowns, so talents that improve one
--- ("reduces the cooldown of Shield Wall", "Barkskin lasts 4 sec longer") are found
--- through this list. Names are read from the game at runtime (so they match the client's
--- language); IDs the game doesn't know (e.g. removed spells) are skipped.
+-- damage taken", "stuns the target"). What the descriptions don't say outright is which
+-- spells are defensive cooldowns or crowd control abilities, so talents that improve one
+-- ("reduces the cooldown of Shield Wall", "Hammer of Justice lasts 2 sec longer") are
+-- found through the spell lists here. Names are read from the game at runtime (so they
+-- match the client's language); IDs the game doesn't know (e.g. removed spells) are
+-- skipped.
+--------------------------------------------------------------------------------
+
+--------------------------------------------------------------------------------
+-- Defensives
 --------------------------------------------------------------------------------
 
 -- Major defensive cooldowns and active mitigation, by class.
