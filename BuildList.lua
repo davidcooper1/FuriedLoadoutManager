@@ -361,6 +361,18 @@ function BuildListMixin:UpdateLayout()
 	local talentsFrame = self.talentsFrame
 	local expand = self:ShouldBeExpanded()
 	local baseWidth = tonumber(playerSpellsFrame.maximizedWidth) or 1618
+	local expandedWidth = baseWidth + PANEL_WIDTH
+
+	-- The window is protected in combat: resizing it then is blocked (ADDON_ACTION_BLOCKED).
+	-- Keep its current width, show the panel only if it's already wide enough, and lay out
+	-- again when combat ends.
+	local canResize = not InCombatLockdown()
+	if not canResize then
+		if expand and math.abs(playerSpellsFrame:GetWidth() - expandedWidth) > 0.5 then
+			expand = false
+		end
+		self:RegisterEvent("PLAYER_REGEN_ENABLED")
+	end
 
 	-- Applied every time (cheap and idempotent): Blizzard's UpdateSize can reset
 	-- the width mid tab-switch, e.g. when leaving a minimized spellbook.
@@ -375,7 +387,9 @@ function BuildListMixin:UpdateLayout()
 	if dropdown then
 		dropdown:SetAlpha(expand and 0 or 1)
 		dropdown:EnableMouse(not expand)
-		if expand and dropdown.CloseMenu then
+		-- Only when its menu is actually open: CloseMenu runs Blizzard's menu code, which
+		-- would otherwise store values tainted by this addon on every layout pass.
+		if expand and dropdown.IsMenuOpen and dropdown:IsMenuOpen() then
 			dropdown:CloseMenu()
 		end
 	end
@@ -387,12 +401,14 @@ function BuildListMixin:UpdateLayout()
 
 	if expand then
 		talentsFrame:SetPoint("BOTTOMRIGHT", playerSpellsFrame, "BOTTOMRIGHT", -TALENTS_FRAME_INSET_X, TALENTS_FRAME_INSET_Y)
-		playerSpellsFrame:SetWidth(baseWidth + PANEL_WIDTH)
+		if canResize then
+			playerSpellsFrame:SetWidth(expandedWidth)
+		end
 		self:Show()
 	else
 		talentsFrame:SetPoint("BOTTOM", playerSpellsFrame, "BOTTOM", 0, TALENTS_FRAME_INSET_Y)
 		-- Talents is never minimized, but don't stomp the spellbook's minimized width.
-		if not playerSpellsFrame:IsMinimized() then
+		if canResize and not playerSpellsFrame:IsMinimized() then
 			playerSpellsFrame:SetWidth(baseWidth)
 		end
 		self:Hide()
@@ -560,6 +576,12 @@ function BuildListMixin:ShowTreeNow()
 end
 
 function BuildListMixin:OnEvent(event, ...)
+	if event == "PLAYER_REGEN_ENABLED" then
+		-- A layout was cut short in combat (see UpdateLayout); finish it.
+		self:UnregisterEvent("PLAYER_REGEN_ENABLED")
+		self:UpdateLayout()
+		return
+	end
 	if event == "TRAIT_CONFIG_DELETED" then
 		local configID = ...
 		-- A Blizzard loadout open here (or about to be) was deleted: go back to the applied build.
