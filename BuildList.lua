@@ -269,6 +269,14 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 		local selectedConfigID = self.talentsFrame.LoadSystem:GetSelectionID()
 		if self.editingConfigID and selectedConfigID == self.editingConfigID then
 			self:OnOpenedLoadoutCommitting(selectedConfigID)
+		elseif not self.editingConfigID and selectedConfigID and selectedConfigID ~= STARTER_BUILD_ID then
+			-- Changes to the applied loadout while it's applied as a build it doesn't hold
+			-- (see ns.GetAppliedEntry): the commit saves into it, so it'll hold that build.
+			local record = ns.GetLoadoutRecord(selectedConfigID)
+			local appliedEntry = ns.GetAppliedEntry(self:GetSpecID(), selectedConfigID)
+			if record and appliedEntry ~= nil and appliedEntry ~= record.active then
+				self:OnOpenedLoadoutCommitting(selectedConfigID, appliedEntry)
+			end
 		end
 	end)
 	hooksecurefunc(talentsFrame, "SetCommitStarted", function(_, configID, reason)
@@ -361,6 +369,18 @@ function BuildListMixin:UpdateLayout()
 	local talentsFrame = self.talentsFrame
 	local expand = self:ShouldBeExpanded()
 	local baseWidth = tonumber(playerSpellsFrame.maximizedWidth) or 1618
+	local expandedWidth = baseWidth + PANEL_WIDTH
+
+	-- The window is protected in combat: resizing it then is blocked (ADDON_ACTION_BLOCKED).
+	-- Keep its current width, show the panel only if it's already wide enough, and lay out
+	-- again when combat ends.
+	local canResize = not InCombatLockdown()
+	if not canResize then
+		if expand and math.abs(playerSpellsFrame:GetWidth() - expandedWidth) > 0.5 then
+			expand = false
+		end
+		self:RegisterEvent("PLAYER_REGEN_ENABLED")
+	end
 
 	-- Applied every time (cheap and idempotent): Blizzard's UpdateSize can reset
 	-- the width mid tab-switch, e.g. when leaving a minimized spellbook.
@@ -375,7 +395,9 @@ function BuildListMixin:UpdateLayout()
 	if dropdown then
 		dropdown:SetAlpha(expand and 0 or 1)
 		dropdown:EnableMouse(not expand)
-		if expand and dropdown.CloseMenu then
+		-- Only when its menu is actually open: CloseMenu runs Blizzard's menu code, which
+		-- would otherwise store values tainted by this addon on every layout pass.
+		if expand and dropdown.IsMenuOpen and dropdown:IsMenuOpen() then
 			dropdown:CloseMenu()
 		end
 	end
@@ -387,12 +409,14 @@ function BuildListMixin:UpdateLayout()
 
 	if expand then
 		talentsFrame:SetPoint("BOTTOMRIGHT", playerSpellsFrame, "BOTTOMRIGHT", -TALENTS_FRAME_INSET_X, TALENTS_FRAME_INSET_Y)
-		playerSpellsFrame:SetWidth(baseWidth + PANEL_WIDTH)
+		if canResize then
+			playerSpellsFrame:SetWidth(expandedWidth)
+		end
 		self:Show()
 	else
 		talentsFrame:SetPoint("BOTTOM", playerSpellsFrame, "BOTTOM", 0, TALENTS_FRAME_INSET_Y)
 		-- Talents is never minimized, but don't stomp the spellbook's minimized width.
-		if not playerSpellsFrame:IsMinimized() then
+		if canResize and not playerSpellsFrame:IsMinimized() then
 			playerSpellsFrame:SetWidth(baseWidth)
 		end
 		self:Hide()
@@ -560,6 +584,12 @@ function BuildListMixin:ShowTreeNow()
 end
 
 function BuildListMixin:OnEvent(event, ...)
+	if event == "PLAYER_REGEN_ENABLED" then
+		-- A layout was cut short in combat (see UpdateLayout); finish it.
+		self:UnregisterEvent("PLAYER_REGEN_ENABLED")
+		self:UpdateLayout()
+		return
+	end
 	if event == "TRAIT_CONFIG_DELETED" then
 		local configID = ...
 		-- A Blizzard loadout open here (or about to be) was deleted: go back to the applied build.
@@ -676,8 +706,9 @@ function BuildListMixin:GetShownTarget()
 	if self.editingConfigID == selection and self.editingEntry then
 		return selection, self.editingEntry
 	end
-	-- Plain load of the Blizzard loadout: it holds whichever build is active in it.
-	return selection, record and record.active or nil
+	-- Plain load of the Blizzard loadout: it holds whichever build is active in it (or,
+	-- applied, shows the applied build: see ns.GetAppliedEntry).
+	return selection, ns.GetAppliedEntry(self:GetSpecID(), selection)
 end
 
 -- The target that's applied (configID, entryKey).
@@ -685,12 +716,12 @@ function BuildListMixin:GetAppliedTarget()
 	if self:IsStarterBuildApplied() then
 		return nil, nil -- no loadout is applied
 	end
-	local configID = ns.GetActiveConfigID(self:GetSpecID())
+	local specID = self:GetSpecID()
+	local configID = ns.GetActiveConfigID(specID)
 	if not configID then
 		return nil, nil
 	end
-	local record = ns.GetLoadoutRecord(configID)
-	return configID, record and record.active or nil
+	return configID, ns.GetAppliedEntry(specID, configID)
 end
 
 function BuildListMixin:IsAppliedLoadout(configID)
@@ -998,12 +1029,13 @@ end
 -- Called when a commit with a loadout opened here starts (CommitConfig hook): remember
 -- the loadout, and if a base build / variation was opened, record it as what the loadout
 -- now holds (restored if the commit fails).
-function BuildListMixin:OnOpenedLoadoutCommitting(configID)
+function BuildListMixin:OnOpenedLoadoutCommitting(configID, entryKey)
 	self:SetPendingApply(configID)
 	local record = ns.GetLoadoutRecord(configID)
-	if record and self.editingEntry then
+	entryKey = entryKey or self.editingEntry
+	if record and entryKey then
 		self.pendingActiveRestore = { configID = configID, previous = record.active, orphan = record.orphan }
-		record.active = self.editingEntry
+		record.active = entryKey
 		record.orphan = nil
 	end
 end
@@ -1112,9 +1144,9 @@ function BuildListMixin:CaptureCommitAttempt()
 	if self.editingConfigID == selection and self.editingEntry then
 		entryKey = self.editingEntry
 	else
-		-- A plain load of the loadout applies whichever of its builds it holds.
-		local record = ns.GetLoadoutRecord(selection)
-		entryKey = record and record.active or nil
+		-- A plain load of the loadout applies whichever of its builds it holds (or, for
+		-- in-place changes to the applied loadout, the applied build: ns.GetAppliedEntry).
+		entryKey = ns.GetAppliedEntry(self:GetSpecID(), selection)
 	end
 	self.commitAttempt = { configID = selection, entryKey = entryKey }
 end
@@ -1210,7 +1242,7 @@ function BuildListMixin:RestoreAfterFailedCommit(appliedConfigID, specID, attemp
 		if not C_ClassTalents.GetStarterBuildActive() then
 			return -- it was left after all
 		end
-	elseif ns.GetActiveConfigID(specID) ~= appliedConfigID then
+	elseif ns.GetGameSelectedConfigID(specID) ~= appliedConfigID then
 		talentsFrame:CheckUpdateLastSelectedConfigID(appliedConfigID)
 	end
 
@@ -1485,7 +1517,7 @@ end
 
 function BuildListMixin:MarkAppliedAndSelected(configID)
 	local talentsFrame = self.talentsFrame
-	if not self:IsAppliedLoadout(configID) then
+	if ns.GetGameSelectedConfigID(self:GetSpecID()) ~= configID then
 		talentsFrame:CheckUpdateLastSelectedConfigID(configID)
 	end
 	if talentsFrame.LoadSystem:GetSelectionID() ~= configID then
@@ -1535,7 +1567,8 @@ function BuildListMixin:FinishPendingApply()
 			if self.actionToken ~= token or talentsFrame:IsCommitInProgress() or talentsFrame:HasAnyConfigChanges() then
 				return
 			end
-			if not self:IsAppliedLoadout(configID) or talentsFrame.LoadSystem:GetSelectionID() ~= configID then
+			if ns.GetGameSelectedConfigID(self:GetSpecID()) ~= configID
+				or talentsFrame.LoadSystem:GetSelectionID() ~= configID then
 				self:MarkAppliedAndSelected(configID)
 			end
 		end)

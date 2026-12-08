@@ -112,10 +112,11 @@ function API.GetAppliedBuild(specID)
 	if not record then
 		return configID, nil, true
 	end
-	if record.active == nil then
+	local entry = ns.GetAppliedEntry(specID, configID)
+	if entry == nil then
 		return configID, nil, false
 	end
-	return configID, ns.ToVariationID(record.active), true
+	return configID, ns.ToVariationID(entry), true
 end
 
 -- Every build for a spec (default: the current one), in the panel's order: each
@@ -275,7 +276,7 @@ local function FinishHeadless(success, reason)
 			record.active = state.entryKey
 			record.orphan = nil
 		end
-		if ns.GetActiveConfigID(state.specID) ~= state.configID then
+		if ns.GetGameSelectedConfigID(state.specID) ~= state.configID then
 			C_ClassTalents.UpdateLastSelectedSavedConfigID(state.specID, state.configID)
 		end
 		ns.Debug("API: applied", state.configID, state.entryKey)
@@ -287,7 +288,7 @@ local function FinishHeadless(success, reason)
 		if activeConfigID and C_Traits.ConfigHasStagedChanges(activeConfigID) then
 			C_Traits.RollbackConfig(activeConfigID)
 		end
-		if state.previousConfigID and ns.GetActiveConfigID(state.specID) ~= state.previousConfigID then
+		if state.previousConfigID and ns.GetGameSelectedConfigID(state.specID) ~= state.previousConfigID then
 			C_ClassTalents.UpdateLastSelectedSavedConfigID(state.specID, state.previousConfigID)
 		end
 		ns.Debug("API: apply failed", state.configID, state.entryKey, reason)
@@ -372,7 +373,7 @@ local function HeadlessApply(configID, entryKey, specID)
 		return false, "Talent data isn't available yet."
 	end
 	local state = { configID = configID, entryKey = entryKey, specID = specID,
-		previousConfigID = ns.GetActiveConfigID(specID) }
+		previousConfigID = ns.GetGameSelectedConfigID(specID) }
 
 	local record = ns.GetLoadoutRecord(configID)
 	local entryString = entryKey and ns.GetEntryString(record, entryKey)
