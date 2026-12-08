@@ -112,10 +112,11 @@ function API.GetAppliedBuild(specID)
 	if not record then
 		return configID, nil, true
 	end
-	if record.active == nil then
+	local entry = ns.GetAppliedEntry(specID, configID)
+	if entry == nil then
 		return configID, nil, false
 	end
-	return configID, ns.ToVariationID(record.active), true
+	return configID, ns.ToVariationID(entry), true
 end
 
 -- Every build for a spec (default: the current one), in the panel's order: each

@@ -47,17 +47,34 @@ local function Fingerprint(io, importString)
 end
 
 -- Per spec, while the game's selection is lost or wrong: { configID = the applied
--- loadout, selection = the game's selection when that was found }. Only used while the
--- game's selection is still that one: any change to it (an apply) makes the game's
--- selection count again until the next check.
+-- loadout, selection = the game's selection when that was found, entry = the applied
+-- build when the loadout doesn't hold it (else nil) }. Only used while the game's
+-- selection is still that one: any change to it (an apply) makes the game's selection
+-- count again until the next check.
 local overrides = {}
 
-function ns.GetAppliedOverride(specID, selected)
+local function ActiveOverride(specID, selected)
 	local override = specID and overrides[specID]
 	if override and override.selection == selected then
-		return override.configID
+		return override
 	end
 	return nil
+end
+
+function ns.GetAppliedOverride(specID, selected)
+	local override = ActiveOverride(specID, selected)
+	return override and override.configID or nil
+end
+
+-- Which of a loadout's builds is in effect: the one it holds (record.active), except for
+-- the applied loadout when the applied build is one it doesn't hold (see UseBuild).
+function ns.GetAppliedEntry(specID, configID)
+	local override = ActiveOverride(specID, ns.GetGameSelectedConfigID(specID))
+	if override and override.entry ~= nil and override.configID == configID then
+		return override.entry
+	end
+	local record = ns.GetLoadoutRecord(configID)
+	return record and record.active or nil
 end
 
 local function ClearOverride(specID)
@@ -166,15 +183,18 @@ end
 -- is another loadout (or none), the addon uses the build's loadout as applied anyway
 -- (ns.GetAppliedOverride); the game's selection itself isn't changed (see the top).
 -- holdsBuild false: the loadout doesn't hold these talents (a variation it doesn't
--- currently hold); its record keeps saying what it does hold.
+-- currently hold). Its record keeps saying what it does hold; the panel and the API get
+-- the applied build from ns.GetAppliedEntry, and applying it in place records it as held.
 local function UseBuild(specID, configID, entryKey, holdsBuild)
 	local selected = ns.GetGameSelectedConfigID(specID)
 	if selected ~= configID then
+		local heldEntry = holdsBuild == false and entryKey or nil
 		local override = overrides[specID]
-		if not override or override.configID ~= configID or override.selection ~= selected then
+		if not override or override.configID ~= configID or override.selection ~= selected
+			or override.entry ~= heldEntry then
 			ns.Debug("applied build: game's selection is", selected, "- treating", configID, entryKey, "as applied")
 		end
-		overrides[specID] = { configID = configID, selection = selected }
+		overrides[specID] = { configID = configID, selection = selected, entry = heldEntry }
 	else
 		ClearOverride(specID)
 	end
