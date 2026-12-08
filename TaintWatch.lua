@@ -88,6 +88,35 @@ local function BarTaintedFields()
 	return found
 end
 
+-- Fields of the talent window (and the frames its OnShow reads) written with this addon's
+-- taint: when Blizzard's own code reads one, the rest of that code runs tainted too.
+local function TalentWindowTaintedFields()
+	local found = {}
+	local spells = _G.PlayerSpellsFrame
+	if type(spells) ~= "table" then
+		return found
+	end
+	local objects = {
+		{ "PlayerSpellsFrame", spells },
+		{ "PlayerSpellsFrame.TabSystem", spells.TabSystem },
+		{ "PlayerSpellsFrame.TalentsFrame", spells.TalentsFrame },
+		{ "PlayerSpellsFrame.SpecFrame", spells.SpecFrame },
+		{ "PlayerSpellsFrame.SpellBookFrame", spells.SpellBookFrame },
+		{ "PlayerSpellsMicroButton", _G.PlayerSpellsMicroButton },
+	}
+	-- Each frame gets its own list (capped by TaintedFields), so one heavily tainted frame
+	-- doesn't hide the others.
+	for _, entry in ipairs(objects) do
+		if type(entry[2]) == "table" then
+			for _, field in ipairs(TaintedFields(entry[2], entry[1], {})) do
+				table.insert(found, field)
+			end
+		end
+	end
+	table.sort(found)
+	return found
+end
+
 local function SaveReport(reason, detail, stack)
 	if not ns.db then
 		return
@@ -104,6 +133,7 @@ local function SaveReport(reason, detail, stack)
 		inCombat = InCombatLockdown() and true or false,
 		taintedFields = BarTaintedFields(),
 		taintedGlobals = TaintedGlobals(),
+		talentWindowFields = TalentWindowTaintedFields(),
 		stack = stack,
 		recent = ns.GetRecentDebugLines(),
 	})
