@@ -12,8 +12,9 @@ local addonName, ns = ...
 -- After each bar or button update, check whether its fields were just written with this
 -- addon's taint. The first time one is, save the call stack that led to the update, the
 -- globals this addon has tainted, and the addon's recent debug lines in
--- FuriedLoadoutManagerDB.taintReports, and say so in chat. A blocked action naming this
--- addon is saved the same way (once per action).
+-- FuriedLoadoutManagerDB.taintReports, and (with /flm taint alerts on; off by default)
+-- say so in chat. A blocked action naming this addon is saved the same way (once per
+-- action).
 
 local MAX_REPORTS = 12
 local MAX_LISTED = 40
@@ -140,7 +141,8 @@ local function SaveReport(reason, detail, stack)
 	while #reports > MAX_REPORTS do
 		table.remove(reports, 1)
 	end
-	if not announced then
+	-- The chat line is opt-in (/flm taint alerts); reports are always saved.
+	if ns.db.taintAlerts and not announced then
 		announced = true
 		ns.Print("detected that it tainted the action bars (" .. tostring(detail) .. "). "
 			.. "Details were saved for the developer; /reload clears the problem for now.")

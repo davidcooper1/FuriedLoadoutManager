@@ -303,6 +303,13 @@ SlashCmdList.FURIEDLOADOUTMANAGER = function(input)
 			ns.db.debugLog = {}
 			ns.Print("debug log cleared.")
 		end
+	elseif command == "taint alerts" then
+		if not ns.db then
+			return
+		end
+		ns.db.taintAlerts = not ns.db.taintAlerts
+		ns.Print("taint alerts in chat " .. (ns.db.taintAlerts and "on" or "off")
+			.. ". Reports are saved either way.")
 	elseif command == "taint clear" then
 		if ns.db then
 			ns.db.taintReports = nil
@@ -313,7 +320,8 @@ SlashCmdList.FURIEDLOADOUTMANAGER = function(input)
 		ns.Print(count .. " taint report(s) saved. /flm taint clear empties them.")
 	else
 		ns.Print("commands: /flm debug (toggle talent-change debug output), /flm debug clear (empty the saved debug log), "
-			.. "/flm taint (count saved taint reports), /flm taint clear (empty them)")
+			.. "/flm taint (count saved taint reports), /flm taint alerts (toggle a chat line when one is saved), "
+			.. "/flm taint clear (empty them)")
 	end
 end
 
