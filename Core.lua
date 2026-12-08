@@ -177,15 +177,32 @@ end
 
 -- Debug output for talent-change tracking. Toggle with /flm debug (saved).
 local DEBUG_LOG_MAX_LINES = 3000
-function ns.Debug(...)
-	if not (ns.db and ns.db.debug) then
-		return
+-- The last few debug lines are kept in memory even with debug output off, so a taint
+-- report (TaintWatch.lua) can say what the addon was doing just before.
+local RECENT_MAX_LINES = 40
+local recentLines = {}
+
+function ns.GetRecentDebugLines()
+	local copy = {}
+	for index, line in ipairs(recentLines) do
+		copy[index] = line
 	end
+	return copy
+end
+
+function ns.Debug(...)
 	local parts = {}
 	for index = 1, select("#", ...) do
 		table.insert(parts, tostring((select(index, ...))))
 	end
 	local line = ("%.2f: %s"):format(GetTime(), table.concat(parts, " "))
+	table.insert(recentLines, date("%H:%M:%S ") .. line)
+	if #recentLines > RECENT_MAX_LINES then
+		table.remove(recentLines, 1)
+	end
+	if not (ns.db and ns.db.debug) then
+		return
+	end
 	print("|cff8888ffFLM|r " .. line)
 	-- Also kept in the saved variables (written on /reload or logout), so a long trace can
 	-- be read from WTF\Account\<account>\SavedVariables\FuriedLoadoutManager.lua.
@@ -273,8 +290,17 @@ SlashCmdList.FURIEDLOADOUTMANAGER = function(input)
 			ns.db.debugLog = {}
 			ns.Print("debug log cleared.")
 		end
+	elseif command == "taint clear" then
+		if ns.db then
+			ns.db.taintReports = nil
+			ns.Print("taint reports cleared.")
+		end
+	elseif command == "taint" then
+		local count = ns.db and type(ns.db.taintReports) == "table" and #ns.db.taintReports or 0
+		ns.Print(count .. " taint report(s) saved. /flm taint clear empties them.")
 	else
-		ns.Print("commands: /flm debug (toggle talent-change debug output), /flm debug clear (empty the saved debug log)")
+		ns.Print("commands: /flm debug (toggle talent-change debug output), /flm debug clear (empty the saved debug log), "
+			.. "/flm taint (count saved taint reports), /flm taint clear (empty them)")
 	end
 end
 

@@ -2,12 +2,13 @@
 ## Title: Furied Loadout Manager
 ## Notes: Store and manage more talent builds than the default client allows.
 ## Author: davidcooper1
-## Version: 0.14.6
+## Version: 0.14.7
 ## SavedVariables: FuriedLoadoutManagerDB
 ## Category: User Interface
 ## IconTexture: Interface\AddOns\FuriedLoadoutManager\Media\Icon
 
 Core.lua
+TaintWatch.lua
 LoadoutString.lua
 Applied.lua
 BuildList.xml
