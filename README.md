@@ -95,7 +95,7 @@ end
 
 - `/flm debug`: toggle chat output for talent-change tracking (commit start/end, the talent-change cast's events, restores, and every talent API call with its caller, CONFIG_COMMIT_FAILED and UI errors). Saved between sessions. The last 3000 lines are also kept in the saved variables (`WTF\Account\<account>\SavedVariables\FuriedLoadoutManager.lua`, written on `/reload` or logout).
 - `/flm debug clear`: empty that saved debug log.
-- `/flm taint`: count the saved taint reports. If the addon's code ever leaves Blizzard's stance bar with tainted values (which can block action bar updates in combat), it says so in chat once and saves the call stack and its recent debug lines in `taintReports` in the same saved variables file. `/flm taint clear` empties them.
+- `/flm taint`: count the saved taint reports. If the addon's code ever leaves Blizzard's action bars or stance bar with tainted values (which can block action bar updates and clicks in combat), it says so in chat once and saves the call stack and its recent debug lines in `taintReports` in the same saved variables file. `/flm taint clear` empties them.
 
 ## Install
 

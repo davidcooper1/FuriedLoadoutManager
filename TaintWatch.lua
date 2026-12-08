@@ -1,45 +1,88 @@
 local addonName, ns = ...
 
--- Taint watch: finds where this addon taints Blizzard's stance bar.
+-- Taint watch: finds where this addon taints Blizzard's action bars.
 --
--- In combat the stance bar shows and hides its buttons (protected) using values it stored
--- the last time it updated. If that update ran while this addon's code was on the stack,
--- the stored values carry the addon's taint, and the next combat update is blocked
--- (ADDON_ACTION_BLOCKED on StanceButton1:SetShown) and the bars stop updating.
+-- In combat the action bars (and the stance bar) show and hide their buttons, and clicks
+-- use the button's action, using values they stored the last time they updated. If that
+-- update ran while this addon's code was on the stack, or after Blizzard code read a value
+-- this addon wrote, the stored values carry the addon's taint: the next combat update is
+-- blocked (ADDON_ACTION_BLOCKED on ...Button:SetShown) and clicks can be refused
+-- (ADDON_ACTION_FORBIDDEN on UseAction).
 --
--- After each stance bar update, check whether any of its fields were just written with
--- this addon's taint. The first time one is, save the call stack that led to the update
--- (it names the addon call that started it) and the addon's recent debug lines in
+-- After each bar or button update, check whether its fields were just written with this
+-- addon's taint. The first time one is, save the call stack that led to the update, the
+-- globals this addon has tainted, and the addon's recent debug lines in
 -- FuriedLoadoutManagerDB.taintReports, and say so in chat. A blocked action naming this
--- addon is saved the same way.
+-- addon is saved the same way (once per action).
 
-local MAX_REPORTS = 10
-local reportedFields = {}
+local MAX_REPORTS = 12
+local MAX_LISTED = 40
+local BAR_NAMES = {
+	"StanceBar", "MainActionBar", "MainMenuBar", "MultiBarBottomLeft", "MultiBarBottomRight",
+	"MultiBarLeft", "MultiBarRight", "MultiBar5", "MultiBar6", "MultiBar7", "PetActionBar",
+}
+
+local reported = {}
 local announced = false
+
+local function IsOurs(object, key)
+	local secure, taintedBy = issecurevariable(object, key)
+	return not secure and taintedBy == addonName
+end
+
+local function ButtonLabel(button, fallback)
+	return button.GetName and button:GetName() or fallback
+end
 
 local function TaintedFields(object, label, found)
 	for key in pairs(object) do
-		if type(key) == "string" then
-			local secure, taintedBy = issecurevariable(object, key)
-			if not secure and taintedBy == addonName then
-				table.insert(found, label .. "." .. key)
+		if type(key) == "string" and IsOurs(object, key) then
+			table.insert(found, label .. "." .. key)
+			if #found >= MAX_LISTED then
+				return found
 			end
 		end
 	end
 	return found
 end
 
-local function StanceBarTaintedFields()
-	local found = {}
-	if not StanceBar then
-		return found
-	end
-	TaintedFields(StanceBar, "StanceBar", found)
-	if type(StanceBar.actionButtons) == "table" then
-		for index, button in pairs(StanceBar.actionButtons) do
-			if type(button) == "table" then
-				TaintedFields(button, "StanceButton" .. tostring(index), found)
+local function TaintedButtonActions(bar, barName, found)
+	if type(bar.actionButtons) == "table" then
+		for index, button in pairs(bar.actionButtons) do
+			if type(button) == "table" and IsOurs(button, "action") then
+				table.insert(found, ButtonLabel(button, barName .. index) .. ".action")
 			end
+		end
+	end
+	return found
+end
+
+-- Globals written while this addon's taint was on the stack: Blizzard code reading them
+-- picks up the taint (how it spreads between unrelated parts of the UI).
+local function TaintedGlobals()
+	local found = {}
+	for key in pairs(_G) do
+		if type(key) == "string" then
+			local secure, taintedBy = issecurevariable(key)
+			if not secure and taintedBy == addonName then
+				table.insert(found, key)
+				if #found >= MAX_LISTED then
+					break
+				end
+			end
+		end
+	end
+	table.sort(found)
+	return found
+end
+
+local function BarTaintedFields()
+	local found = {}
+	for _, barName in ipairs(BAR_NAMES) do
+		local bar = _G[barName]
+		if type(bar) == "table" then
+			TaintedFields(bar, barName, found)
+			TaintedButtonActions(bar, barName, found)
 		end
 	end
 	return found
@@ -59,7 +102,8 @@ local function SaveReport(reason, detail, stack)
 		reason = reason,
 		detail = detail,
 		inCombat = InCombatLockdown() and true or false,
-		taintedFields = StanceBarTaintedFields(),
+		taintedFields = BarTaintedFields(),
+		taintedGlobals = TaintedGlobals(),
 		stack = stack,
 		recent = ns.GetRecentDebugLines(),
 	})
@@ -68,35 +112,51 @@ local function SaveReport(reason, detail, stack)
 	end
 	if not announced then
 		announced = true
-		ns.Print("detected that it tainted the stance bar (" .. tostring(detail) .. "). "
+		ns.Print("detected that it tainted the action bars (" .. tostring(detail) .. "). "
 			.. "Details were saved for the developer; /reload clears the problem for now.")
 	end
 end
 
-local function CheckAfterUpdate(functionName)
-	local fields = StanceBarTaintedFields()
+local function ReportNew(fields, what)
 	local new = {}
 	for _, field in ipairs(fields) do
-		if not reportedFields[field] then
-			reportedFields[field] = true
+		if not reported[field] then
+			reported[field] = true
 			table.insert(new, field)
 		end
 	end
 	if #new > 0 then
-		SaveReport("StanceBar:" .. functionName .. " stored tainted values", table.concat(new, ", "),
-			debugstack(3, 30, 0))
+		SaveReport(what .. " stored tainted values", table.concat(new, ", "), debugstack(2, 40, 0))
+	end
+end
+
+local function HookMethod(object, functionName, callback)
+	if type(object) == "table" and type(object[functionName]) == "function" then
+		hooksecurefunc(object, functionName, callback)
 	end
 end
 
 local function Install()
-	if not StanceBar then
-		return
-	end
-	for _, functionName in ipairs({ "Update", "UpdateState" }) do
-		if type(StanceBar[functionName]) == "function" then
-			hooksecurefunc(StanceBar, functionName, function()
-				CheckAfterUpdate(functionName)
-			end)
+	for _, barName in ipairs(BAR_NAMES) do
+		local bar = _G[barName]
+		if type(bar) == "table" then
+			for _, functionName in ipairs({ "Update", "UpdateState", "UpdateShownButtons" }) do
+				HookMethod(bar, functionName, function()
+					local fields = TaintedFields(bar, barName, {})
+					TaintedButtonActions(bar, barName, fields)
+					ReportNew(fields, barName .. ":" .. functionName)
+				end)
+			end
+			if type(bar.actionButtons) == "table" then
+				for index, button in pairs(bar.actionButtons) do
+					local label = ButtonLabel(button, barName .. index)
+					HookMethod(button, "UpdateAction", function()
+						if IsOurs(button, "action") then
+							ReportNew({ label .. ".action" }, label .. ":UpdateAction")
+						end
+					end)
+				end
+			end
 		end
 	end
 end
@@ -109,6 +169,10 @@ frame:SetScript("OnEvent", function(_, event, blockedAddon, functionName)
 	if event == "PLAYER_LOGIN" then
 		Install()
 	elseif blockedAddon == addonName then
-		SaveReport(event, tostring(functionName), debugstack(2, 30, 0))
+		local key = event .. ":" .. tostring(functionName)
+		if not reported[key] then
+			reported[key] = true
+			SaveReport(event, tostring(functionName), debugstack(2, 40, 0))
+		end
 	end
 end)
