@@ -53,8 +53,8 @@ The icons are drawn to match the rename icon (`tools/make_import_copy_icons.py M
 
 The addon also stores which build is applied (per character and spec) with a fingerprint of its talents, so the game losing or resetting its own record doesn't lose it:
 
-- **Talents unchanged:** the stored build stays applied. If the game's selected loadout was lost (Default Loadout) or changed to another loadout, it's put back.
-- **Talents changed:** the addon picks the build they match: the selected loadout's builds first, then any loadout's. A variation its loadout doesn't hold is saved into that loadout. If nothing matches, the selected loadout keeps its edits (as before).
+- **Talents unchanged:** the stored build stays applied. If the game's selected loadout was lost (Default Loadout) or changed to another loadout, the panel and the API still treat the stored build as applied. The game's own selection is left alone until you next apply a build: changing it in the background (e.g. after a loading screen) could update the action bars from addon code and taint them.
+- **Talents changed:** the addon picks the build they match: the selected loadout's builds first, then any loadout's. If nothing matches, the selected loadout keeps its edits (as before).
 - **Explicit choices** (double-click, the API, Blizzard's loadout dropdown) replace the stored build right away, even when the talents are the same.
 
 Single-clicking a loadout with the same talents as the applied build now only previews it; double-click to switch.
@@ -104,12 +104,13 @@ Copy this folder into `World of Warcraft\_retail_\Interface\AddOns\FuriedLoadout
 ## Files
 
 - `FuriedLoadoutManager.toc`: addon manifest
+- `TaintWatch.lua`: saves a report when the addon's code leaves the stance bar tainted
 - `Core.lua`: saved variables (per character) and variation records
 - `Media/`: the rename (pencil) icon, gold and grey, drawn to match Blizzard's CommonIcons glyphs (regenerate with `tools/make_rename_icon.py Media`)
 - `LoadoutString.lua`: talent string parsing, comparison, staging a build onto the live tree, and adding free (granted) nodes back for sharing
 - `BuildList.xml`: row template
 - `BuildList.lua`: the scrollable panel attached to `PlayerSpellsFrame.TalentsFrame`
-- `Applied.lua`: the stored applied build and restoring the game's selection
+- `Applied.lua`: the stored applied build, used when the game's selection is lost
 - `NewLoadout.lua`: the New Loadout dialog and import string checks
 - `Media/Icon.tga`, `Media/Logo.png`: the addon list icon and the listing logo (`tools/make_logo.py Media`)
 - `.pkgmeta`: CurseForge packaging; the release zip holds only the TOC, its Lua/XML files, `Media/*.tga` and `LICENSE` (`README.md`, `tools/` and `Media/Logo.png` are left out)

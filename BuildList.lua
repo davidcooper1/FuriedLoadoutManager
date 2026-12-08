@@ -1232,7 +1232,7 @@ function BuildListMixin:RestoreAfterFailedCommit(appliedConfigID, specID, attemp
 		if not C_ClassTalents.GetStarterBuildActive() then
 			return -- it was left after all
 		end
-	elseif ns.GetActiveConfigID(specID) ~= appliedConfigID then
+	elseif ns.GetGameSelectedConfigID(specID) ~= appliedConfigID then
 		talentsFrame:CheckUpdateLastSelectedConfigID(appliedConfigID)
 	end
 
@@ -1507,7 +1507,7 @@ end
 
 function BuildListMixin:MarkAppliedAndSelected(configID)
 	local talentsFrame = self.talentsFrame
-	if not self:IsAppliedLoadout(configID) then
+	if ns.GetGameSelectedConfigID(self:GetSpecID()) ~= configID then
 		talentsFrame:CheckUpdateLastSelectedConfigID(configID)
 	end
 	if talentsFrame.LoadSystem:GetSelectionID() ~= configID then
@@ -1557,7 +1557,8 @@ function BuildListMixin:FinishPendingApply()
 			if self.actionToken ~= token or talentsFrame:IsCommitInProgress() or talentsFrame:HasAnyConfigChanges() then
 				return
 			end
-			if not self:IsAppliedLoadout(configID) or talentsFrame.LoadSystem:GetSelectionID() ~= configID then
+			if ns.GetGameSelectedConfigID(self:GetSpecID()) ~= configID
+				or talentsFrame.LoadSystem:GetSelectionID() ~= configID then
 				self:MarkAppliedAndSelected(configID)
 			end
 		end)

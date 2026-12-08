@@ -8,8 +8,12 @@ local _, ns = ...
 -- (the last selected loadout) can be lost or reset: Blizzard falls back to "Default
 -- Loadout" when a loadout is deleted or after some failed changes, and resets to an
 -- older loadout after a cancelled change. So, whenever things settle:
---   Talents unchanged since the build was stored: that build is still applied. Put it
---     back as the game's selection if the game lost or changed it.
+--   Talents unchanged since the build was stored: that build is still applied. If the
+--     game lost or changed its selection, the addon treats the stored build's loadout as
+--     applied anyway (ns.GetActiveConfigID) but leaves the game's selection alone: the
+--     game's selection only changes when a build is applied. Changing it from here, at
+--     any time (e.g. just after a loading screen), could update the action bars from the
+--     addon's code and taint them, which blocks the stance bar in combat.
 --   Talents changed: pick the build they match (the selected loadout's builds first,
 --     then any loadout's), and store that. If none matches, keep the selected loadout
 --     (its record saves the new talents) or, with no selection, store just the talents.
@@ -42,6 +46,26 @@ local function Fingerprint(io, importString)
 	return importString and ns.FingerprintLoadoutString(io, importString)
 end
 
+-- Per spec, while the game's selection is lost or wrong: { configID = the applied
+-- loadout, selection = the game's selection when that was found }. Only used while the
+-- game's selection is still that one: any change to it (an apply) makes the game's
+-- selection count again until the next check.
+local overrides = {}
+
+function ns.GetAppliedOverride(specID, selected)
+	local override = specID and overrides[specID]
+	if override and override.selection == selected then
+		return override.configID
+	end
+	return nil
+end
+
+local function ClearOverride(specID)
+	if specID then
+		overrides[specID] = nil
+	end
+end
+
 -- An explicit choice of build: store it now; its talents are filled in by the next check.
 function ns.RecordAppliedBuild(specID, configID, entryKey)
 	local store = GetStore(specID)
@@ -49,6 +73,7 @@ function ns.RecordAppliedBuild(specID, configID, entryKey)
 		return
 	end
 	store[specID] = { configID = configID, entry = entryKey, fingerprint = nil }
+	ClearOverride(specID)
 	ns.Debug("applied build recorded", specID, configID, entryKey)
 	ns.QueueAppliedCheck()
 end
@@ -58,6 +83,7 @@ local explicitConfigID, explicitTime
 function ns.NoteExplicitLoadout(configID)
 	explicitConfigID = configID
 	explicitTime = GetTime()
+	ClearOverride(PlayerUtil.GetCurrentSpecID())
 	ns.QueueAppliedCheck()
 end
 
@@ -136,29 +162,28 @@ local function IsLoadoutOfSpec(specID, configID)
 	return false
 end
 
--- Make the game and the loadout's record show this build as applied. The live talents
--- are this build; if its loadout doesn't hold them (a variation it doesn't currently
--- hold), save them into it, as applying the build would have.
-local function SelectBuild(specID, configID, entryKey, holdsBuild)
-	if ns.GetActiveConfigID(specID) ~= configID then
-		ns.Debug("applied build: selecting", configID, entryKey)
-		local io = GetIO()
-		if io and io.CheckUpdateLastSelectedConfigID and not io:IsInspecting() then
-			-- Also keeps the talent frame's own copy (used by its failure reset) in step.
-			io:CheckUpdateLastSelectedConfigID(configID)
-		else
-			C_ClassTalents.UpdateLastSelectedSavedConfigID(specID, configID)
+-- Treat this build as applied. The live talents are this build. If the game's selection
+-- is another loadout (or none), the addon uses the build's loadout as applied anyway
+-- (ns.GetAppliedOverride); the game's selection itself isn't changed (see the top).
+-- holdsBuild false: the loadout doesn't hold these talents (a variation it doesn't
+-- currently hold); its record keeps saying what it does hold.
+local function UseBuild(specID, configID, entryKey, holdsBuild)
+	local selected = ns.GetGameSelectedConfigID(specID)
+	if selected ~= configID then
+		local override = overrides[specID]
+		if not override or override.configID ~= configID or override.selection ~= selected then
+			ns.Debug("applied build: game's selection is", selected, "- treating", configID, entryKey, "as applied")
 		end
+		overrides[specID] = { configID = configID, selection = selected }
+	else
+		ClearOverride(specID)
 	end
 	local record = ns.GetLoadoutRecord(configID)
-	if record and entryKey and record.active ~= entryKey then
+	if record and entryKey and holdsBuild ~= false and record.active ~= entryKey then
 		record.active = entryKey
 		record.orphan = nil
 	end
-	if holdsBuild == false then
-		ns.Debug("applied build: saving it into its loadout", configID, entryKey)
-		C_ClassTalents.SaveConfig(configID)
-	end	if ns.buildList then
+	if ns.buildList then
 		ns.buildList:QueueRefresh()
 	end
 end
@@ -187,10 +212,11 @@ local function CheckApplied()
 	-- On Blizzard's Starter Build no loadout is applied; leave the game's selection alone.
 	if C_ClassTalents.GetStarterBuildActive() then
 		store[specID] = { starter = true, fingerprint = liveFingerprint }
+		ClearOverride(specID)
 		explicitConfigID = nil
 		return
 	end
-	local selected = ns.GetActiveConfigID(specID)
+	local selected = ns.GetGameSelectedConfigID(specID)
 	local stored = store[specID]
 
 	-- A loadout picked in Blizzard's dropdown that's now selected: it's the applied build.
@@ -215,10 +241,7 @@ local function CheckApplied()
 				entry = MatchInLoadout(io, stored.configID, liveFingerprint)
 				stored.entry = entry
 			end
-			if selected ~= stored.configID then
-				ns.Debug("applied build: game's selection was lost or changed; restoring", selected, stored.configID)
-			end
-			SelectBuild(specID, stored.configID, entry, nil)
+			UseBuild(specID, stored.configID, entry, nil)
 			return
 		end
 		if not stored.configID and not selected then
@@ -234,11 +257,12 @@ local function CheckApplied()
 		entry, found = MatchInLoadout(io, selected, liveFingerprint)
 		if found then
 			configID = selected
-			SelectBuild(specID, configID, entry, nil)
+			UseBuild(specID, configID, entry, nil)
 		else
 			-- Matches none of the selected loadout's builds: it was edited. Keep it; its
 			-- record saves the new talents into its active build.
 			configID = selected
+			ClearOverride(specID)
 			local record = ns.GetLoadoutRecord(selected)
 			entry = record and record.active or nil
 		end
@@ -247,7 +271,9 @@ local function CheckApplied()
 		configID, entry, holds = MatchAnyLoadout(io, specID, liveFingerprint)
 		if configID then
 			ns.Debug("applied build: game's selection lost; picked matching build", configID, entry)
-			SelectBuild(specID, configID, entry, holds)
+			UseBuild(specID, configID, entry, holds)
+		else
+			ClearOverride(specID)
 		end
 	end
 	store[specID] = { configID = configID, entry = entry, fingerprint = liveFingerprint }

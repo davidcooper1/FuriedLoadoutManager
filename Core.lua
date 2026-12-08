@@ -164,11 +164,24 @@ function ns.GetBlizzardLoadouts(specID)
 	return loadouts
 end
 
-function ns.GetActiveConfigID(specID)
+-- The loadout the game has marked as last selected (applied) for a spec.
+function ns.GetGameSelectedConfigID(specID)
 	if not specID then
 		return nil
 	end
 	return C_ClassTalents.GetLastSelectedSavedConfigID(specID)
+end
+
+-- The applied loadout for a spec: the game's selection, unless the addon found that
+-- selection lost or wrong while the talents still match the build it stored as applied
+-- (see Applied.lua); then the stored build's loadout.
+function ns.GetActiveConfigID(specID)
+	if not specID then
+		return nil
+	end
+	local selected = C_ClassTalents.GetLastSelectedSavedConfigID(specID)
+	local override = ns.GetAppliedOverride and ns.GetAppliedOverride(specID, selected)
+	return override or selected
 end
 
 function ns.Print(message)
