@@ -20,9 +20,12 @@ local MIN_LOAD_INTERVAL = 0.5
 -- After a talent change, the loadout's saved talents can lag a moment behind. Don't
 -- compare records against them until this long after any commit starts or ends.
 local RECONCILE_SETTLE_SECONDS = 2
--- How long a committed build waits for its loadout's saved talents to catch up before
--- it's saved into the build it was committed as (see ReconcileRecord).
-local COMMIT_SAVE_SECONDS = 60
+-- A commit's talents are saved into the build it was committed as once the loadout's saved
+-- talents match them (see ReconcileCommittedBuild). If they still don't this long after
+-- the commit has ended, the commit didn't save them (it failed): stop waiting.
+local COMMIT_SAVE_GRACE_SECONDS = 10
+-- Upper bound on waiting at all, in case the commit never visibly ends.
+local COMMIT_SAVE_SECONDS = 300
 local COMMIT_SAVE_POLL_SECONDS = 1
 local LOAD_RETRIES = 2
 -- Swapping loadouts makes Blizzard rebuild the whole tree (often twice, a frame or two
@@ -289,7 +292,12 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 		-- The talents being committed belong to this build, even if they now match another
 		-- build of the same loadout: save them into it (ReconcileRecord), not the other one.
 		if committedEntry ~= nil and ns.GetLoadoutRecord(selectedConfigID) then
-			local target = { configID = selectedConfigID, entry = committedEntry, time = GetTime() }
+			-- The talents being committed: the tree's export includes them (staged or
+			-- committing) right now; later edits or previews don't change this.
+			local ok, exported = pcall(self.talentsFrame.GetLoadoutExportString, self.talentsFrame)
+			local fingerprint = ok and exported and ns.FingerprintLoadoutString(self.talentsFrame, exported) or nil
+			local target = { configID = selectedConfigID, entry = committedEntry, time = GetTime(),
+				fingerprint = fingerprint }
 			self.commitSaveTarget = target
 			C_Timer.After(COMMIT_SAVE_POLL_SECONDS, function() self:ProcessCommitSave(target) end)
 		end
@@ -1881,15 +1889,29 @@ function BuildListMixin:ReconcileCommittedBuild(configID, record, current, curre
 		self.commitSaveTarget = nil
 		return false
 	end
-	-- Wait until the committed talents are what's applied and saved (nothing staged on
-	-- top of them, and the loadout's saved talents caught up).
-	local activeConfigID = C_ClassTalents.GetActiveConfigID()
-	if not activeConfigID or C_Traits.ConfigHasStagedChanges(activeConfigID) then
-		return true
-	end
 	local io = self.talentsFrame
-	if ns.FingerprintLoadoutString(io, ns.GetSavedLoadoutString(activeConfigID)) ~= currentFingerprint then
-		return true
+	if target.fingerprint then
+		-- Wait until the loadout's saved talents are the committed ones (the commit
+		-- finished and Blizzard saved them). Previews or edits since don't matter.
+		if currentFingerprint ~= target.fingerprint then
+			target.waitingSince = target.waitingSince or GetTime()
+			if GetTime() - target.waitingSince > COMMIT_SAVE_GRACE_SECONDS then
+				ns.Debug("commit didn't save its talents into", configID, target.entry, "; not saving them")
+				self.commitSaveTarget = nil
+				return false
+			end
+			return true
+		end
+	else
+		-- No record of the committed talents: wait until they're what's applied and saved
+		-- (nothing staged on top of them, and the loadout's saved talents caught up).
+		local activeConfigID = C_ClassTalents.GetActiveConfigID()
+		if not activeConfigID or C_Traits.ConfigHasStagedChanges(activeConfigID) then
+			return true
+		end
+		if ns.FingerprintLoadoutString(io, ns.GetSavedLoadoutString(activeConfigID)) ~= currentFingerprint then
+			return true
+		end
 	end
 	self.commitSaveTarget = nil
 	if ns.FingerprintLoadoutString(io, ns.GetEntryString(record, target.entry)) ~= currentFingerprint then
