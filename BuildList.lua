@@ -20,6 +20,10 @@ local MIN_LOAD_INTERVAL = 0.5
 -- After a talent change, the loadout's saved talents can lag a moment behind. Don't
 -- compare records against them until this long after any commit starts or ends.
 local RECONCILE_SETTLE_SECONDS = 2
+-- How long a committed build waits for its loadout's saved talents to catch up before
+-- it's saved into the build it was committed as (see ReconcileRecord).
+local COMMIT_SAVE_SECONDS = 60
+local COMMIT_SAVE_POLL_SECONDS = 1
 local LOAD_RETRIES = 2
 -- Swapping loadouts makes Blizzard rebuild the whole tree (often twice, a frame or two
 -- apart), which flickers. Hide the tree's buttons/edges while that happens, then fade in.
@@ -266,17 +270,28 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 			self.talentsFrame.unflagStarterBuildAfterNextCommit = true
 		end
 		self.importStaged = false
+		self.commitSaveTarget = nil
 		local selectedConfigID = self.talentsFrame.LoadSystem:GetSelectionID()
+		local committedEntry
 		if self.editingConfigID and selectedConfigID == self.editingConfigID then
+			committedEntry = self.editingEntry
 			self:OnOpenedLoadoutCommitting(selectedConfigID)
 		elseif not self.editingConfigID and selectedConfigID and selectedConfigID ~= STARTER_BUILD_ID then
 			-- Changes to the applied loadout while it's applied as a build it doesn't hold
 			-- (see ns.GetAppliedEntry): the commit saves into it, so it'll hold that build.
 			local record = ns.GetLoadoutRecord(selectedConfigID)
 			local appliedEntry = ns.GetAppliedEntry(self:GetSpecID(), selectedConfigID)
+			committedEntry = record and appliedEntry or nil
 			if record and appliedEntry ~= nil and appliedEntry ~= record.active then
 				self:OnOpenedLoadoutCommitting(selectedConfigID, appliedEntry)
 			end
+		end
+		-- The talents being committed belong to this build, even if they now match another
+		-- build of the same loadout: save them into it (ReconcileRecord), not the other one.
+		if committedEntry ~= nil and ns.GetLoadoutRecord(selectedConfigID) then
+			local target = { configID = selectedConfigID, entry = committedEntry, time = GetTime() }
+			self.commitSaveTarget = target
+			C_Timer.After(COMMIT_SAVE_POLL_SECONDS, function() self:ProcessCommitSave(target) end)
 		end
 	end)
 	hooksecurefunc(talentsFrame, "SetCommitStarted", function(_, configID, reason)
@@ -1152,6 +1167,7 @@ function BuildListMixin:CaptureCommitAttempt()
 end
 
 function BuildListMixin:OnCommitFailed()
+	self.commitSaveTarget = nil
 	-- A change started here away from Blizzard's Starter Build failed: stay on it. (Blizzard
 	-- flags it to be left once the change completes, and keeps that flag after a failure;
 	-- with nothing staged it would then leave the Starter Build without any change.)
@@ -1770,6 +1786,12 @@ function BuildListMixin:ReconcileRecord(configID, record, loadoutName)
 		return
 	end
 
+	-- Just committed as one of its builds: the loadout now holds that build, with these
+	-- talents, even if another of its builds has the same talents.
+	if self:ReconcileCommittedBuild(configID, record, current, currentFingerprint) then
+		return
+	end
+
 	-- The build recorded as held no longer exists: treat the contents as unnamed.
 	if record.active ~= nil and record.active ~= "base" and not ns.GetVariation(record, record.active) then
 		record.active = nil
@@ -1807,6 +1829,76 @@ function BuildListMixin:ReconcileRecord(configID, record, loadoutName)
 		ns.Print(string.format("'%s' was changed while the addon wasn't tracking it. Saved its current talents to '%s'.",
 			loadoutName, entryName))
 	end
+end
+
+-- Whether a commit's talents are still waiting to be saved into the build they were
+-- committed as (Applied.lua waits for this before deciding which build is applied).
+function BuildListMixin:IsCommitSavePending()
+	local target = self.commitSaveTarget
+	return target ~= nil and GetTime() - target.time <= COMMIT_SAVE_SECONDS
+end
+
+-- Polls a commit's save target (see ReconcileCommittedBuild) until it's handled, even with
+-- the talent window closed (Refresh, and so ReconcileRecords, only runs while it's open).
+function BuildListMixin:ProcessCommitSave(target)
+	if self.commitSaveTarget ~= target then
+		return
+	end
+	local record = ns.GetLoadoutRecord(target.configID)
+	if not record or GetTime() - target.time > COMMIT_SAVE_SECONDS then
+		self.commitSaveTarget = nil
+		ns.QueueAppliedCheck()
+		return
+	end
+	local busy = self.talentsFrame:IsCommitInProgress() or self.pendingApplyConfigID
+		or (self.reconcileBlockedUntil and GetTime() < self.reconcileBlockedUntil)
+	if not busy then
+		local current = ns.GetSavedLoadoutString(target.configID)
+		local currentFingerprint = current and ns.FingerprintLoadoutString(self.talentsFrame, current)
+		if currentFingerprint then
+			self:ReconcileCommittedBuild(target.configID, record, current, currentFingerprint)
+		end
+	end
+	if self.commitSaveTarget == target then
+		C_Timer.After(COMMIT_SAVE_POLL_SECONDS, function() self:ProcessCommitSave(target) end)
+	else
+		self:QueueRefresh()
+		ns.QueueAppliedCheck()
+	end
+end
+
+-- For ReconcileRecord: if this loadout was just committed as one of its builds
+-- (commitSaveTarget, set when the commit starts), save its talents into that build once
+-- they're the applied talents, and record it as held. Returns true if it handled the
+-- record (or is still waiting for the loadout's saved talents to catch up).
+function BuildListMixin:ReconcileCommittedBuild(configID, record, current, currentFingerprint)
+	local target = self.commitSaveTarget
+	if not target or target.configID ~= configID then
+		return false
+	end
+	local entryExists = target.entry == "base" or ns.GetVariation(record, target.entry) ~= nil
+	if not entryExists or GetTime() - target.time > COMMIT_SAVE_SECONDS then
+		self.commitSaveTarget = nil
+		return false
+	end
+	-- Wait until the committed talents are what's applied and saved (nothing staged on
+	-- top of them, and the loadout's saved talents caught up).
+	local activeConfigID = C_ClassTalents.GetActiveConfigID()
+	if not activeConfigID or C_Traits.ConfigHasStagedChanges(activeConfigID) then
+		return true
+	end
+	local io = self.talentsFrame
+	if ns.FingerprintLoadoutString(io, ns.GetSavedLoadoutString(activeConfigID)) ~= currentFingerprint then
+		return true
+	end
+	self.commitSaveTarget = nil
+	if ns.FingerprintLoadoutString(io, ns.GetEntryString(record, target.entry)) ~= currentFingerprint then
+		ns.Debug("saved committed talents into", configID, target.entry)
+		ns.SetEntryString(record, target.entry, current)
+	end
+	record.active = target.entry
+	record.orphan = nil
+	return true
 end
 
 function BuildListMixin:ReconcileRecords(specID, loadouts)

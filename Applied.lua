@@ -112,7 +112,8 @@ local function IsBusy(activeConfigID)
 		return true -- a build is open for preview / being edited
 	end
 	local panel = ns.buildList
-	if panel and (panel:IsChangingTalents() or panel.pendingApplyConfigID or panel.restoringFailedCommit) then
+	if panel and (panel:IsChangingTalents() or panel.pendingApplyConfigID or panel.restoringFailedCommit
+		or panel:IsCommitSavePending()) then
 		return true
 	end
 	local io = GetIO()
