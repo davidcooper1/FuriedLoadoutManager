@@ -303,6 +303,17 @@ SlashCmdList.FURIEDLOADOUTMANAGER = function(input)
 			ns.db.debugLog = {}
 			ns.Print("debug log cleared.")
 		end
+	elseif command == "taint watch" then
+		if not ns.db then
+			return
+		end
+		ns.SetTaintWatch(not ns.IsTaintWatchOn())
+		if ns.IsTaintWatchOn() then
+			ns.Print("taint watch on: action bar updates are checked for this addon's taint. "
+				.. "Turn it off when you're done; it stays on across sessions.")
+		else
+			ns.Print("taint watch off. Blocked actions are still saved.")
+		end
 	elseif command == "taint alerts" then
 		if not ns.db then
 			return
@@ -317,10 +328,12 @@ SlashCmdList.FURIEDLOADOUTMANAGER = function(input)
 		end
 	elseif command == "taint" then
 		local count = ns.db and type(ns.db.taintReports) == "table" and #ns.db.taintReports or 0
-		ns.Print(count .. " taint report(s) saved. /flm taint clear empties them.")
+		ns.Print(count .. " taint report(s) saved; taint watch " .. (ns.IsTaintWatchOn() and "on" or "off")
+			.. ". /flm taint clear empties them.")
 	else
 		ns.Print("commands: /flm debug (toggle talent-change debug output), /flm debug clear (empty the saved debug log), "
-			.. "/flm taint (count saved taint reports), /flm taint alerts (toggle a chat line when one is saved), "
+			.. "/flm taint (count saved taint reports), /flm taint watch (toggle checking action bar updates for taint), "
+			.. "/flm taint alerts (toggle a chat line when one is saved), "
 			.. "/flm taint clear (empty them)")
 	end
 end
