@@ -9,12 +9,15 @@ local addonName, ns = ...
 -- blocked (ADDON_ACTION_BLOCKED on ...Button:SetShown) and clicks can be refused
 -- (ADDON_ACTION_FORBIDDEN on UseAction).
 --
--- After each bar or button update, check whether its fields were just written with this
--- addon's taint. The first time one is, save the call stack that led to the update, the
--- globals this addon has tainted, and the addon's recent debug lines in
+-- With /flm taint watch on (off by default; it's a diagnostic and runs on every action
+-- bar update), check after each bar or button update whether its fields were just written
+-- with this addon's taint. The first time one is, save the call stack that led to the
+-- update, the globals this addon has tainted, and the addon's recent debug lines in
 -- FuriedLoadoutManagerDB.taintReports, and (with /flm taint alerts on; off by default)
--- say so in chat. A blocked action naming this addon is saved the same way (once per
--- action).
+-- say so in chat.
+--
+-- A blocked action naming this addon is always saved the same way (once per action): the
+-- game only reports those after the fact, so it costs nothing until one happens.
 
 local MAX_REPORTS = 12
 local MAX_LISTED = 40
@@ -25,6 +28,11 @@ local BAR_NAMES = {
 
 local reported = {}
 local announced = false
+local installed = false
+
+local function IsWatching()
+	return ns.db ~= nil and ns.db.taintWatch == true
+end
 
 local function IsOurs(object, key)
 	local secure, taintedBy = issecurevariable(object, key)
@@ -168,12 +176,21 @@ local function HookMethod(object, functionName, callback)
 	end
 end
 
+-- Hooks can't be removed, so they're only added once the watch is first turned on (at
+-- login, or by /flm taint watch), and do nothing while it's off again.
 local function Install()
+	if installed then
+		return
+	end
+	installed = true
 	for _, barName in ipairs(BAR_NAMES) do
 		local bar = _G[barName]
 		if type(bar) == "table" then
 			for _, functionName in ipairs({ "Update", "UpdateState", "UpdateShownButtons" }) do
 				HookMethod(bar, functionName, function()
+					if not IsWatching() then
+						return
+					end
 					local fields = TaintedFields(bar, barName, {})
 					TaintedButtonActions(bar, barName, fields)
 					ReportNew(fields, barName .. ":" .. functionName)
@@ -183,7 +200,7 @@ local function Install()
 				for index, button in pairs(bar.actionButtons) do
 					local label = ButtonLabel(button, barName .. index)
 					HookMethod(button, "UpdateAction", function()
-						if IsOurs(button, "action") then
+						if IsWatching() and IsOurs(button, "action") then
 							ReportNew({ label .. ".action" }, label .. ":UpdateAction")
 						end
 					end)
@@ -193,13 +210,29 @@ local function Install()
 	end
 end
 
+function ns.IsTaintWatchOn()
+	return IsWatching()
+end
+
+function ns.SetTaintWatch(enabled)
+	if not ns.db then
+		return
+	end
+	ns.db.taintWatch = enabled and true or nil
+	if enabled then
+		Install()
+	end
+end
+
 local frame = CreateFrame("Frame")
 frame:RegisterEvent("PLAYER_LOGIN")
 frame:RegisterEvent("ADDON_ACTION_BLOCKED")
 frame:RegisterEvent("ADDON_ACTION_FORBIDDEN")
 frame:SetScript("OnEvent", function(_, event, blockedAddon, functionName)
 	if event == "PLAYER_LOGIN" then
-		Install()
+		if IsWatching() then
+			Install()
+		end
 	elseif blockedAddon == addonName then
 		local key = event .. ":" .. tostring(functionName)
 		if not reported[key] then
