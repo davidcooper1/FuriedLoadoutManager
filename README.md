@@ -2,13 +2,14 @@
 
 A retail World of Warcraft addon for storing more talent builds than the default client allows.
 
-## Current state (v0.15.4)
+## Current state (v0.15.8)
 
 - Adds a scrollable **Loadouts** panel on the left of the Talents tab. While that tab is showing, the window is widened by the panel's width and the tree is shifted right, so the panel never covers talent nodes. Other tabs and inspect use Blizzard's normal layout.
 - Lists the current spec's Blizzard loadouts. The applied build has a gold bar; the build the tree is currently showing has a tinted background.
 - **Click** a build to open it in the normal, editable tree without applying it (no prompt unless you've made edits). **Apply Changes** saves your edits into it and switches to it. (WoW can only save a loadout by applying it.) Click the applied build to go back to it.
 - **Double-click** a build to save and switch to it.
 - **Shift-click** a build or variation to link it in chat (the same talent build link Blizzard's "Link to Chat" makes, named after the build).
+- Cancelling the talent-change cast keeps your pending changes in the tree, so you can apply them again.
 - Builds can't be clicked while talents are being changed. Loads are spaced out to avoid "You can't do that right now", and the tree fades in after a swap to hide Blizzard's rebuild flicker.
 
 ### Variations

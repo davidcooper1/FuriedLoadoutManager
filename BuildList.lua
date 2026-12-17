@@ -842,7 +842,9 @@ end
 --   string can't be staged.
 -- force: reopen even if it looks open already, without the discard-changes prompt
 -- (used to restore the build that was being applied after a cancelled change).
-function BuildListMixin:EditTarget(configID, entryKey, force)
+-- pendingString (with force): the tree as it was when that change started, edits and all;
+-- staged in place of the build's saved talents.
+function BuildListMixin:EditTarget(configID, entryKey, force, pendingString)
 	if not force then
 		self:EndRestoreHold()
 	end
@@ -909,13 +911,21 @@ function BuildListMixin:EditTarget(configID, entryKey, force)
 		local previousSelection = talentsFrame.LoadSystem:GetSelectionID()
 		-- Reopening after a failed change: the tree usually still holds that build (staged),
 		-- so just mark it open instead of restaging, which would redraw the tree.
-		local restoreString = force and (importString or (not entryKey and ns.GetSavedLoadoutString(configID)))
+		local baseString = importString or (not entryKey and ns.GetSavedLoadoutString(configID))
+		local restoreString = force and (pendingString or baseString)
+		-- Whether the pending changes differ from the build's saved talents (edited).
+		local pendingEdited = false
+		if force and pendingString and baseString then
+			local pendingFingerprint = ns.FingerprintLoadoutString(talentsFrame, pendingString)
+			local baseFingerprint = ns.FingerprintLoadoutString(talentsFrame, baseString)
+			pendingEdited = pendingFingerprint ~= nil and baseFingerprint ~= nil and pendingFingerprint ~= baseFingerprint
+		end
 		if restoreString and talentsFrame:HasAnyConfigChanges() and self:LiveTreeMatchesString(restoreString) then
 			ns.Debug("restore: tree still shows the build", configID, entryKey)
 			self.stagedByLoad = false
 			self.editingConfigID = configID
 			self.editingEntry = entryKey
-			self.editsMade = false
+			self.editsMade = pendingEdited
 			talentsFrame.LoadSystem:SetSelectionID(configID)
 			talentsFrame.isConfigReadyToApply = false
 			talentsFrame:UpdateConfigButtonsState()
@@ -925,8 +935,9 @@ function BuildListMixin:EditTarget(configID, entryKey, force)
 		-- Staged by the dropdown-style load (LoadConfig), not node by node: clear it before
 		-- staging a string. Anything else (a string staged here, edits) is diffed from as-is.
 		local hasPlainLoadStaged = self.editingConfigID ~= nil and self.stagedByLoad
-		-- A plain loadout's saved talents, read now so they're current.
-		local stageString = importString or (not entryKey and ns.GetSavedLoadoutString(configID))
+		-- A plain loadout's saved talents, read now so they're current (or, reopening after a
+		-- cancelled change, the changes that were pending then).
+		local stageString = (force and pendingString) or baseString
 		self.stagedByLoad = false
 		self.editingConfigID = configID
 		self.editingEntry = entryKey
@@ -943,6 +954,20 @@ function BuildListMixin:EditTarget(configID, entryKey, force)
 			loadSuccess, changeError = self:RunTalentBatch(function()
 				return ns.StageLoadoutString(talentsFrame, stageString)
 			end)
+			if stageString ~= baseString then
+				if loadSuccess then
+					self.editsMade = pendingEdited
+				elseif baseString then
+					-- The pending changes couldn't be staged again: open the build as saved.
+					ns.Debug("restore: couldn't stage the pending changes; opening the saved build", changeError)
+					if talentsFrame:HasAnyConfigChanges() then
+						talentsFrame:RollbackConfig()
+					end
+					loadSuccess, changeError = self:RunTalentBatch(function()
+						return ns.StageLoadoutString(talentsFrame, baseString)
+					end)
+				end
+			end
 			talentsFrame.isConfigReadyToApply = false
 			canRetry = false -- a string that can't be staged won't succeed on retry
 			if not entryKey then
@@ -1156,9 +1181,28 @@ function BuildListMixin:OnTalentCastEvent(event, castGUID, spellID)
 end
 
 -- The build a starting talent change is applying (loadout + which of its builds), so a
--- cancelled change can leave it open in the tree.
+-- cancelled change can leave it open in the tree, and the tree's talents with everything
+-- staged, so a cancelled change keeps the pending changes (see RestorePendingChanges).
 function BuildListMixin:CaptureCommitAttempt()
-	local selection = self.talentsFrame.LoadSystem:GetSelectionID()
+	local talentsFrame = self.talentsFrame
+	local selection = talentsFrame.LoadSystem:GetSelectionID()
+	self.commitPending = nil
+	-- Not HasAnyConfigChanges: Blizzard's returns false once a commit is in progress, which
+	-- it already is here.
+	local configID = talentsFrame:GetConfigID()
+	if configID and C_Traits.ConfigHasStagedChanges(configID) then
+		local ok, live = pcall(talentsFrame.GetLoadoutExportString, talentsFrame)
+		if ok and live and live ~= "" then
+			self.commitPending = {
+				importString = live,
+				configID = selection,
+				editingConfigID = self.editingConfigID,
+				editingEntry = self.editingEntry,
+			}
+		end
+	end
+	ns.Debug("commit start: pending changes", self.commitPending and "captured" or "none", selection,
+		self.editingConfigID, self.editingEntry)
 	if not selection then
 		self.commitAttempt = nil
 		return
@@ -1208,6 +1252,8 @@ function BuildListMixin:OnCommitFailed()
 	local specID = self.confirmedAppliedSpecID
 	local attempt = self.commitAttempt
 	self.commitAttempt = nil
+	local pending = self.commitPending
+	self.commitPending = nil
 	local token = self:NextActionToken()
 	self.restoringFailedCommit = true
 	self.lastLoadTime = GetTime() - (MIN_LOAD_INTERVAL - RESTORE_LOAD_SPACING)
@@ -1242,12 +1288,12 @@ function BuildListMixin:OnCommitFailed()
 				self.restoringFailedCommit = false
 				return
 			end
-			self:RestoreAfterFailedCommit(appliedConfigID, specID, attempt, true)
+			self:RestoreAfterFailedCommit(appliedConfigID, specID, attempt, pending, true)
 			local verifyToken = self.actionToken
 			C_Timer.After(RESTORE_VERIFY_SECONDS, function()
 				self.restoringFailedCommit = false
 				if self.actionToken == verifyToken and not self.talentsFrame:IsCommitInProgress() then
-					self:RestoreAfterFailedCommit(appliedConfigID, specID, attempt, false)
+					self:RestoreAfterFailedCommit(appliedConfigID, specID, attempt, pending, false)
 				end
 			end)
 		end)
@@ -1255,10 +1301,16 @@ function BuildListMixin:OnCommitFailed()
 	self:QueueRefresh()
 end
 
-function BuildListMixin:RestoreAfterFailedCommit(appliedConfigID, specID, attempt, isFirstCheck)
+function BuildListMixin:RestoreAfterFailedCommit(appliedConfigID, specID, attempt, pending, isFirstCheck)
 	local talentsFrame = self.talentsFrame
 	self:ReleaseBlizzardCommitFailed(isFirstCheck and SUPPRESS_RELEASE_DELAY or nil)
+	if ns.db and ns.db.debug then
+		ns.Debug("restore:", isFirstCheck and "first" or "verify", "applied", appliedConfigID, "spec", specID,
+			"attempt", attempt and attempt.configID, attempt and attempt.entryKey, "pending", pending ~= nil,
+			"live matches pending", pending and tostring(self:LiveTreeMatchesString(pending.importString)))
+	end
 	if not appliedConfigID or specID ~= self:GetSpecID() or talentsFrame:IsInspecting() then
+		ns.Debug("restore: skipped (no applied build, other spec or inspecting)")
 		return
 	end
 	local onStarterBuild = appliedConfigID == STARTER_BUILD_ID
@@ -1276,33 +1328,88 @@ function BuildListMixin:RestoreAfterFailedCommit(appliedConfigID, specID, attemp
 
 	-- Reopen the build that was being applied (Blizzard's failure handling swaps the tree
 	-- back): another loadout, or another build of the applied loadout (its base build or a
-	-- variation). Not possible for plain edits to the applied build: those aren't saved
-	-- anywhere, so that case just shows the applied build.
+	-- variation), with the changes that were pending when the change started.
 	if not isFirstCheck then
 		self:EndRestoreHold()
 	end
+	local pendingString = pending and pending.importString
 	local reopenEntry = self:GetReopenEntry(appliedConfigID, attempt)
 	if reopenEntry ~= nil then
 		local entryKey = reopenEntry or nil
 		local isOpen = self:IsOpenForEditing(attempt.configID, entryKey) or self:IsTargetQueued(attempt.configID, entryKey)
-		local reopen = isFirstCheck or not isOpen or not self:TreeMatchesShownTarget()
+		local treeMatches
+		if pendingString then
+			treeMatches = self:LiveTreeMatchesString(pendingString) ~= false
+		else
+			treeMatches = self:TreeMatchesShownTarget()
+		end
+		local reopen = isFirstCheck or not isOpen or not treeMatches
 		ns.Debug("restore: reopen", attempt.configID, entryKey, "open:", isOpen, "reopening:", reopen)
 		if reopen then
 			self.editingConfigID = nil
 			self.editingEntry = nil
 			self.editsMade = false
-			self:EditTarget(attempt.configID, entryKey, true)
+			self:EditTarget(attempt.configID, entryKey, true, pendingString)
 		end
 		self:QueueRefresh()
 		return
 	end
 
 	self:EndRestoreHold()
+	-- Edits to the applied build itself: stage them again instead of dropping them.
+	if pendingString and appliedConfigID ~= STARTER_BUILD_ID
+		and (not pending.configID or pending.configID == appliedConfigID)
+		and self:RestorePendingChanges(appliedConfigID, pending) then
+		self:QueueRefresh()
+		return
+	end
 	if talentsFrame.LoadSystem:GetSelectionID() ~= appliedConfigID or talentsFrame:HasAnyConfigChanges()
 		or talentsFrame.isConfigReadyToApply or self.editingConfigID then
 		self:ReturnToApplied()
 	end
 	self:QueueRefresh()
+end
+
+-- After a cancelled change to the applied build's own talents (edits made in place): stage
+-- the edits again, as they were when the change started, so they're still pending. Blizzard's
+-- failure handling reloads the last loadout, which drops them. Returns whether the tree now
+-- holds them.
+function BuildListMixin:RestorePendingChanges(configID, pending)
+	local talentsFrame = self.talentsFrame
+	if talentsFrame:IsCommitInProgress() then
+		return false
+	end
+	local matches = self:LiveTreeMatchesString(pending.importString)
+	if matches == nil then
+		return false
+	end
+	if not matches or not talentsFrame:HasAnyConfigChanges() then
+		self:HideTreeUntilSettled()
+		if talentsFrame:HasAnyConfigChanges() then
+			talentsFrame:RollbackConfig()
+		end
+		local staged = self:RunTalentBatch(function()
+			return ns.StageLoadoutString(talentsFrame, pending.importString)
+		end)
+		if not staged or not talentsFrame:HasAnyConfigChanges() then
+			ns.Debug("restore: couldn't stage the pending changes again")
+			if talentsFrame:HasAnyConfigChanges() then
+				talentsFrame:RollbackConfig()
+			end
+			talentsFrame:UpdateConfigButtonsState()
+			return false
+		end
+		ns.Debug("restore: staged the pending changes again", configID)
+	end
+	self:CancelQueuedLoad()
+	self.applyAfterLoadKey = nil
+	self.editingConfigID = pending.editingConfigID
+	self.editingEntry = pending.editingEntry
+	self.editsMade = pending.editingConfigID ~= nil
+	talentsFrame.LoadSystem:SetSelectionID(configID)
+	talentsFrame.isConfigReadyToApply = false
+	talentsFrame:UpdateConfigButtonsState()
+	return true
 end
 
 -- After a failed change, which build of the attempted loadout to reopen: its entry key,
@@ -1562,6 +1669,7 @@ end
 function BuildListMixin:FinishPendingApply()
 	self:ReleaseBlizzardCommitFailed(SUPPRESS_RELEASE_DELAY)
 	self.commitAttempt = nil
+	self.commitPending = nil
 	local configID = self.pendingApplyConfigID
 	local isFresh = self.pendingApplyTime and (GetTime() - self.pendingApplyTime) <= PENDING_APPLY_SECONDS
 	self.pendingApplyConfigID = nil
