@@ -372,6 +372,7 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 	-- Every player edit (purchase, refund, choice, reset) goes through AttemptConfigOperation.
 	-- Loading a loadout doesn't, so this tells real edits apart from just opening a loadout.
 	hooksecurefunc(talentsFrame, "AttemptConfigOperation", function()
+		self.configOperationCount = (self.configOperationCount or 0) + 1
 		if self.editingConfigID then
 			self.editsMade = true
 		end
@@ -1198,6 +1199,8 @@ function BuildListMixin:CaptureCommitAttempt()
 			}
 		end
 	end
+	ns.Debug("commit start: pending changes", self.commitPending and "captured" or "none", selection,
+		self.editingConfigID, self.editingEntry)
 	if not selection then
 		self.commitAttempt = nil
 		return
@@ -1299,7 +1302,11 @@ end
 function BuildListMixin:RestoreAfterFailedCommit(appliedConfigID, specID, attempt, pending, isFirstCheck)
 	local talentsFrame = self.talentsFrame
 	self:ReleaseBlizzardCommitFailed(isFirstCheck and SUPPRESS_RELEASE_DELAY or nil)
+	ns.Debug("restore:", isFirstCheck and "first" or "verify", "applied", appliedConfigID, "spec", specID,
+		"attempt", attempt and attempt.configID, attempt and attempt.entryKey, "pending", pending ~= nil,
+		"live matches pending", pending and tostring(self:LiveTreeMatchesString(pending.importString)))
 	if not appliedConfigID or specID ~= self:GetSpecID() or talentsFrame:IsInspecting() then
+		ns.Debug("restore: skipped (no applied build, other spec or inspecting)")
 		return
 	end
 	local onStarterBuild = appliedConfigID == STARTER_BUILD_ID
@@ -1340,6 +1347,14 @@ function BuildListMixin:RestoreAfterFailedCommit(appliedConfigID, specID, attemp
 			self.editsMade = false
 			self:EditTarget(attempt.configID, entryKey, true, pendingString)
 		end
+		if pendingString and not isFirstCheck then
+			self:GuardPendingChanges(pending, function()
+				self.editingConfigID = nil
+				self.editingEntry = nil
+				self.editsMade = false
+				self:EditTarget(attempt.configID, entryKey, true, pendingString)
+			end)
+		end
 		self:QueueRefresh()
 		return
 	end
@@ -1349,6 +1364,11 @@ function BuildListMixin:RestoreAfterFailedCommit(appliedConfigID, specID, attemp
 	if pendingString and appliedConfigID ~= STARTER_BUILD_ID
 		and (not pending.configID or pending.configID == appliedConfigID)
 		and self:RestorePendingChanges(appliedConfigID, pending) then
+		if not isFirstCheck then
+			self:GuardPendingChanges(pending, function()
+				self:RestorePendingChanges(appliedConfigID, pending)
+			end)
+		end
 		self:QueueRefresh()
 		return
 	end
@@ -1399,6 +1419,46 @@ function BuildListMixin:RestorePendingChanges(configID, pending)
 	talentsFrame.isConfigReadyToApply = false
 	talentsFrame:UpdateConfigButtonsState()
 	return true
+end
+
+-- After the pending changes are back, the game can still reset the tree to the old talents
+-- a little later. Watch for a few seconds and stage them again if that happens, until the
+-- player does something themselves (an edit, a click in the panel, a new change).
+local PENDING_GUARD_SECONDS = 5
+local PENDING_GUARD_POLL_SECONDS = 0.1
+local PENDING_GUARD_MAX_RESTAGES = 3
+
+function BuildListMixin:GuardPendingChanges(pending, restage)
+	local token = self.actionToken
+	local operations = self.configOperationCount
+	local started = GetTime()
+	local restages = 0
+	local ticker
+	ticker = C_Timer.NewTicker(PENDING_GUARD_POLL_SECONDS, function()
+		local talentsFrame = self.talentsFrame
+		if self.actionToken ~= token or self.configOperationCount ~= operations
+			or GetTime() - started > PENDING_GUARD_SECONDS or talentsFrame:IsCommitInProgress() then
+			ticker:Cancel()
+			return
+		end
+		if self.queuedLoadFunc then
+			return
+		end
+		if self:LiveTreeMatchesString(pending.importString) ~= false then
+			return
+		end
+		restages = restages + 1
+		ns.Debug("restore: tree lost the pending changes after", ("%.2f"):format(GetTime() - started),
+			"s; staging them again", restages)
+		if restages > PENDING_GUARD_MAX_RESTAGES then
+			ticker:Cancel()
+			return
+		end
+		restage()
+		-- Restaging may start a new action; keep watching it.
+		token = self.actionToken
+		operations = self.configOperationCount
+	end)
 end
 
 -- After a failed change, which build of the attempted loadout to reopen: its entry key,
