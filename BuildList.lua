@@ -1188,7 +1188,10 @@ function BuildListMixin:CaptureCommitAttempt()
 	local talentsFrame = self.talentsFrame
 	local selection = talentsFrame.LoadSystem:GetSelectionID()
 	self.commitPending = nil
-	if talentsFrame:HasAnyConfigChanges() then
+	-- Not HasAnyConfigChanges: Blizzard's returns false once a commit is in progress, which
+	-- it already is here.
+	local configID = talentsFrame:GetConfigID()
+	if configID and C_Traits.ConfigHasStagedChanges(configID) then
 		local ok, live = pcall(talentsFrame.GetLoadoutExportString, talentsFrame)
 		if ok and live and live ~= "" then
 			self.commitPending = {
