@@ -375,7 +375,35 @@ function BuildListMixin:Init(playerSpellsFrame, talentsFrame)
 		if self.editingConfigID then
 			self.editsMade = true
 		end
+		self:UpdateSaveWithoutChanges()
 	end)
+	-- Apply Changes on an edited build whose talents now match the applied ones: Blizzard
+	-- has nothing to commit and only saves the live talents into the selected loadout
+	-- (SaveConfig). Snapshot whether that's the case before the click, then finish it as an
+	-- apply of the opened build (see UpdateSaveWithoutChanges).
+	local applyButton = talentsFrame.ApplyButton
+	if applyButton then
+		applyButton:HookScript("PreClick", function()
+			self.saveWithoutChangesClick = self.saveWithoutChangesArmed and self:CanSaveWithoutChanges()
+				and { configID = self.editingConfigID, entryKey = self.editingEntry } or nil
+		end)
+		applyButton:HookScript("OnClick", function()
+			local click = self.saveWithoutChangesClick
+			self.saveWithoutChangesClick = nil
+			if not click then
+				return
+			end
+			-- Blizzard took the save branch (no commit started) and the save worked (it
+			-- clears its "ready to apply" flag only then).
+			if talentsFrame:IsCommitInProgress() or talentsFrame.isConfigReadyToApply
+				or self.editingConfigID ~= click.configID or self.editingEntry ~= click.entryKey then
+				ns.Debug("apply without changes: not finished", click.configID, click.entryKey)
+				return
+			end
+			self.saveWithoutChangesArmed = false
+			self:FinishSaveWithoutCommit(click.configID)
+		end)
+	end
 	-- Runs after every load/rollback/commit and dropdown change; keeps the highlight in sync.
 	hooksecurefunc(talentsFrame, "UpdateConfigButtonsState", function() self:QueueRefresh() end)
 	self:UpdateLayout()
@@ -1864,15 +1892,9 @@ function BuildListMixin:CommitOpenedLoadout(configID, attempt)
 		-- The build's talents already match what's applied: nothing to commit, so save the
 		-- live talents into the loadout (what Apply Changes does with no changes) and record
 		-- it as applied (and, for a base build / variation, as the one the loadout holds).
-		local record = ns.GetLoadoutRecord(configID)
-		if record and self.editingEntry then
-			record.active = self.editingEntry
-			record.orphan = nil
-		end
-		self.lastLoadTime = GetTime()
+		self.saveWithoutChangesArmed = false
 		talentsFrame:ApplyConfig()
-		self:SetPendingApply(configID)
-		self:FinishPendingApply()
+		self:FinishSaveWithoutCommit(configID)
 	elseif self:IsAppliedLoadout(configID) then
 		-- Opening it needed no changes, so Blizzard already applied it.
 		self.editingConfigID = nil
@@ -1886,6 +1908,74 @@ function BuildListMixin:CommitOpenedLoadout(configID, attempt)
 		self:SetPendingApply(configID)
 		self:FinishPendingApply()
 	end
+end
+
+-- Whether Apply Changes should save the opened build even though nothing is staged: a
+-- base build / variation opened here and edited until its talents match the applied ones.
+-- Blizzard greys Apply Changes out then (no staged changes), so the edits couldn't be saved.
+-- (Not on the Starter Build: leaving it takes a commit.)
+function BuildListMixin:CanSaveWithoutChanges()
+	local talentsFrame = self.talentsFrame
+	local configID = self.editingConfigID
+	if not configID or not self.editingEntry or not self.editsMade then
+		return false
+	end
+	if self.queuedLoadFunc or self.pendingApplyConfigID or self.restoringFailedCommit
+		or talentsFrame:IsCommitInProgress() or talentsFrame:IsInspecting() then
+		return false
+	end
+	if talentsFrame.LoadSystem:GetSelectionID() ~= configID or not ns.GetLoadoutRecord(configID) then
+		return false
+	end
+	if C_ClassTalents.GetStarterBuildActive() then
+		return false
+	end
+	local activeConfigID = talentsFrame:GetConfigID()
+	return activeConfigID ~= nil and not C_Traits.ConfigHasStagedChanges(activeConfigID)
+end
+
+-- Light Apply Changes for CanSaveWithoutChanges, using Blizzard's own "ready to apply" flag
+-- (its Apply Changes then saves into the selected loadout instead of committing). Only
+-- clears the flag when it was set here.
+function BuildListMixin:UpdateSaveWithoutChanges()
+	local talentsFrame = self.talentsFrame
+	local canSave = self:CanSaveWithoutChanges()
+	if canSave then
+		self.saveWithoutChangesArmed = true
+		if not talentsFrame.isConfigReadyToApply then
+			talentsFrame.isConfigReadyToApply = true
+			talentsFrame:UpdateConfigButtonsState()
+		end
+	elseif self.saveWithoutChangesArmed then
+		self.saveWithoutChangesArmed = false
+		if talentsFrame.isConfigReadyToApply and not talentsFrame:IsCommitInProgress() then
+			talentsFrame.isConfigReadyToApply = false
+			talentsFrame:UpdateConfigButtonsState()
+		end
+	end
+end
+
+-- After Apply Changes / a double-click saved the opened build into its loadout without a
+-- commit (its talents were already the applied ones): record the build as the one the
+-- loadout holds, save these talents into it (even if they match another of its builds,
+-- as after a commit: see ReconcileCommittedBuild) and mark it applied.
+function BuildListMixin:FinishSaveWithoutCommit(configID)
+	local talentsFrame = self.talentsFrame
+	local entryKey = self.editingEntry
+	local record = ns.GetLoadoutRecord(configID)
+	if record and entryKey then
+		record.active = entryKey
+		record.orphan = nil
+		local ok, exported = pcall(talentsFrame.GetLoadoutExportString, talentsFrame)
+		local fingerprint = ok and exported and ns.FingerprintLoadoutString(talentsFrame, exported) or nil
+		local target = { configID = configID, entry = entryKey, time = GetTime(), fingerprint = fingerprint }
+		self.commitSaveTarget = target
+		C_Timer.After(COMMIT_SAVE_POLL_SECONDS, function() self:ProcessCommitSave(target) end)
+	end
+	ns.Debug("saved without a commit", configID, entryKey)
+	self.lastLoadTime = GetTime()
+	self:SetPendingApply(configID)
+	self:FinishPendingApply()
 end
 
 -- Keep a loadout's record in step with what the Blizzard loadout actually holds. Its
@@ -2299,6 +2389,7 @@ function BuildListMixin:Refresh()
 	self:UpdateNewLoadoutButton()
 	self:UpdateStarterRow()
 	self:UpdateApplyButtonPosition(self.isExpanded)
+	self:UpdateSaveWithoutChanges()
 	local loadouts = ns.GetBlizzardLoadouts(specID)
 
 	self:UpdateConfirmedApplied()
