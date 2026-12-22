@@ -638,6 +638,8 @@ function BuildListMixin:OnEvent(event, ...)
 	if event == "PLAYER_REGEN_ENABLED" then
 		-- A layout was cut short in combat (see UpdateLayout); finish it.
 		self:UnregisterEvent("PLAYER_REGEN_ENABLED")
+		-- Blizzard's own resizing may have been blocked too (see TaintGuard.lua).
+		ns.RepairWindowLayout(self.playerSpellsFrame)
 		self:UpdateLayout()
 		return
 	end
