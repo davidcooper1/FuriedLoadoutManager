@@ -221,6 +221,8 @@ function DialogMixin:Init(panel)
 	self.io = panel.talentsFrame
 	self.exclusive = true
 	self:SetWidth(DIALOG_WIDTH)
+	-- Blizzard's template ignores the mouse, so clicks would reach the talent window below.
+	self:EnableMouse(true)
 	self.Title:SetText(L.title)
 
 	local content = self.ContentArea
