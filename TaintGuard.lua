@@ -21,6 +21,14 @@ local _, ns = ...
 --     directly and never touch the shared global or the action buttons' stored values.
 --   * The talent window's OnShow/OnHide no longer show or hide the extra bars' empty slots.
 --     Dragging a spell still shows them (Blizzard does that from its own cursor event).
+--
+-- The same taint reaches the window itself. Switching to or from the spellbook resizes and
+-- re-centers the window (the spellbook may be minimized to half width); in combat that's
+-- blocked once PlayerSpellsFrame.isMinimizingEnabled is tainted, while the tab still
+-- switches: the spellbook then sits in a window of the talents' size, or the talents in one
+-- moved to the minimized spellbook's place. So secure snippets, which the taint can't block,
+-- do that layout in combat (see WINDOW_LAYOUT_SNIPPET), and ns.RepairWindowLayout settles
+-- what they can't (Blizzard's panel attributes) once combat ends.
 
 local patchedButtons = setmetatable({}, { __mode = "k" })
 
@@ -109,6 +117,95 @@ local function SilenceGrids(playerSpellsFrame)
 	ns.Debug("taint guard: talent window grids silenced", shown, hidden)
 end
 
+-- Blizzard's own offset for the minimized window (PlayerSpellsFrameMixin:SetMinimized): it
+-- lines up with the left edge of the full-size one.
+local MINIMIZED_CENTER_X_OFFSET = -405
+
+-- In combat, fit the window to the tab it shows. Goes by the spellbook's actual width, so
+-- it agrees with Blizzard's own layout when that isn't blocked. Other tabs keep a window
+-- that's already full size or wider (the Loadouts panel's extra width). The position is only
+-- changed while the window is centered, not when it's beside another panel.
+local WINDOW_LAYOUT_SNIPPET = [[
+	if not PlayerInCombat() then
+		return
+	end
+	local window = self:GetFrameRef("window")
+	local book = self:GetFrameRef("book")
+	if not window or not book or not window:IsVisible() then
+		return
+	end
+	local fullWidth = self:GetAttribute("fullwidth")
+	local width, offsetX = window:GetWidth(), 0
+	if book:IsShown() then
+		if book:GetWidth() < fullWidth * 0.75 then
+			width, offsetX = self:GetAttribute("minimizedwidth"), self:GetAttribute("minimizedoffset")
+		else
+			width = fullWidth
+		end
+	elseif width < fullWidth then
+		width = fullWidth
+	end
+	window:SetWidth(width)
+	local point, _, relativePoint, _, offsetY = window:GetPoint(1)
+	if point == "TOP" and relativePoint == "TOP" then
+		window:ClearAllPoints()
+		window:SetPoint("TOP", "$parent", "TOP", offsetX, offsetY)
+	end
+]]
+
+local function CreateLayoutDriver(parent, playerSpellsFrame, runOnHide)
+	local driver = CreateFrame("Frame", nil, parent, "SecureHandlerShowHideTemplate")
+	SecureHandlerSetFrameRef(driver, "window", playerSpellsFrame)
+	SecureHandlerSetFrameRef(driver, "book", playerSpellsFrame.SpellBookFrame)
+	driver:SetAttribute("fullwidth", tonumber(playerSpellsFrame.maximizedWidth) or 1618)
+	driver:SetAttribute("minimizedwidth", tonumber(playerSpellsFrame.minimizedWidth) or 809)
+	driver:SetAttribute("minimizedoffset", MINIMIZED_CENTER_X_OFFSET)
+	driver:SetAttribute("_onshow", WINDOW_LAYOUT_SNIPPET)
+	if runOnHide then
+		driver:SetAttribute("_onhide", WINDOW_LAYOUT_SNIPPET)
+	end
+end
+
+-- Out of combat only (secure frames can't be set up in combat).
+local function InstallWindowLayout(playerSpellsFrame)
+	local book = playerSpellsFrame.SpellBookFrame
+	if not book then
+		return
+	end
+	-- Opening the window, and switching to or from the spellbook. (Not parented to
+	-- TalentsFrame: that would make it protected, and this addon moves it in combat.)
+	CreateLayoutDriver(playerSpellsFrame, playerSpellsFrame, false)
+	CreateLayoutDriver(book, playerSpellsFrame, true)
+	-- Set to open minimized but not shown yet: give the spellbook that width now, as its
+	-- first minimize could be blocked in combat too.
+	if playerSpellsFrame.manualMinimizeEnabled and book.isMinimized == nil and not book:IsVisible() then
+		book:SetWidth(tonumber(book.minimizedWidth) or 806)
+	end
+	ns.Debug("taint guard: window layout installed")
+end
+
+-- After combat: redo the parts of Blizzard's window layout that may have been blocked.
+-- Only sets sizes, points and panel attributes, none of the window's Lua fields.
+function ns.RepairWindowLayout(playerSpellsFrame)
+	if InCombatLockdown() then
+		return
+	end
+	local minimized = playerSpellsFrame:IsMinimized()
+	local offsetX = minimized and MINIMIZED_CENTER_X_OFFSET or 0
+	playerSpellsFrame:UpdateUIPanelMinimizeAttributes(playerSpellsFrame:GetCurrentFrameTab())
+	SetUIPanelAttribute(playerSpellsFrame, "centerXOffset", offsetX)
+	local book = playerSpellsFrame.SpellBookFrame
+	if book and book.isMinimized ~= nil then
+		book:SetWidth(tonumber(book.isMinimized and book.minimizedWidth or book.maximizedWidth))
+	end
+	playerSpellsFrame:UpdateSize()
+	local point, relativeTo, relativePoint, x, y = playerSpellsFrame:GetPoint(1)
+	if point == "TOP" and relativePoint == "TOP" and math.abs(x - offsetX) > 0.5 then
+		playerSpellsFrame:ClearAllPoints()
+		playerSpellsFrame:SetPoint(point, relativeTo, relativePoint, offsetX, y)
+	end
+end
+
 EventUtil.ContinueOnAddOnLoaded("Blizzard_PlayerSpells", function()
 	local playerSpellsFrame = PlayerSpellsFrame
 	local talentsFrame = playerSpellsFrame and playerSpellsFrame.TalentsFrame
@@ -127,6 +224,17 @@ EventUtil.ContinueOnAddOnLoaded("Blizzard_PlayerSpells", function()
 		end)
 	else
 		SilenceGrids(playerSpellsFrame)
+	end
+
+	if InCombatLockdown() then
+		local waiter = CreateFrame("Frame")
+		waiter:RegisterEvent("PLAYER_REGEN_ENABLED")
+		waiter:SetScript("OnEvent", function()
+			waiter:UnregisterAllEvents()
+			InstallWindowLayout(playerSpellsFrame)
+		end)
+	else
+		InstallWindowLayout(playerSpellsFrame)
 	end
 
 	PatchTalentButtons(talentsFrame)

@@ -221,6 +221,8 @@ function DialogMixin:Init(panel)
 	self.io = panel.talentsFrame
 	self.exclusive = true
 	self:SetWidth(DIALOG_WIDTH)
+	-- Blizzard's template ignores the mouse, so clicks would reach the talent window below.
+	self:EnableMouse(true)
 	self.Title:SetText(L.title)
 
 	local content = self.ContentArea
@@ -415,6 +417,8 @@ function ImportDialogMixin:Init(panel)
 	self.io = panel.talentsFrame
 	self.exclusive = true
 	self:SetSize(DIALOG_WIDTH, IMPORT_DIALOG_HEIGHT)
+	-- Blizzard's template ignores the mouse, so clicks would reach the talent window below.
+	self:EnableMouse(true)
 	self.Title:SetText(L.importTitle)
 	local content = self.ContentArea
 
@@ -514,6 +518,8 @@ local CopyDialogMixin = {}
 function CopyDialogMixin:Init()
 	self.exclusive = true
 	self:SetSize(DIALOG_WIDTH, COPY_DIALOG_HEIGHT)
+	-- Blizzard's template ignores the mouse, so clicks would reach the talent window below.
+	self:EnableMouse(true)
 	self.Title:SetText(L.copyTitle)
 	local content = self.ContentArea
 
