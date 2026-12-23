@@ -1,6 +1,6 @@
-local _, ns = ...
+local addonName, ns = ...
 
--- Taint guard: keeps the talent window's taint away from the action bars.
+-- Taint guard: keeps the talent window's taint away from the action bars and the spellbook.
 --
 -- Previewing builds stages talents in Blizzard's talent tree from this addon's code, so the
 -- tree's own state (its node caches, currency info and so on) is written with this addon's
@@ -19,8 +19,20 @@ local _, ns = ...
 --
 --   * Talent buttons get their own highlight functions that light up the action buttons
 --     directly and never touch the shared global or the action buttons' stored values.
---   * The talent window's OnShow/OnHide no longer show or hide the extra bars' empty slots.
---     Dragging a spell still shows them (Blizzard does that from its own cursor event).
+--   * When the talent window opens or closes, the extra bars' record of why their empty slots
+--     are shown, and their list of shown buttons, are emptied if they picked up this addon's
+--     taint.
+--   * After the window closes, so is its record of the open tab. Otherwise the next tab
+--     switch runs tainted, and if that's to the spellbook, its spells are too: the game then
+--     refuses clicks on them (ADDON_ACTION_FORBIDDEN on CastSpellBookItem) until a /reload.
+--
+-- Don't replace or re-environment (setfenv) the window's own functions to avoid any of this:
+-- that taints everything they do. Up to 0.15.11 that was done to OnShow/OnHide, and closing
+-- the window after inspecting someone tainted isMinimizingEnabled, with the same result.
+--
+-- Not covered: going from inspecting straight to the spellbook, without closing the window,
+-- after a preview (Blizzard's code goes through the tainted tree on the way there), and
+-- inspecting in combat after a preview (Blizzard's code stops with an error part way).
 --
 -- The same taint reaches the window itself. Switching to or from the spellbook resizes and
 -- re-centers the window (the spellbook may be minimized to half width); in combat that's
@@ -29,6 +41,14 @@ local _, ns = ...
 -- moved to the minimized spellbook's place. So secure snippets, which the taint can't block,
 -- do that layout in combat (see WINDOW_LAYOUT_SNIPPET), and ns.RepairWindowLayout settles
 -- what they can't (Blizzard's panel attributes) once combat ends.
+
+local GRID_BAR_NAMES = {
+	"MultiBarBottomLeft", "MultiBarBottomRight", "MultiBarLeft", "MultiBarRight",
+	"MultiBar5", "MultiBar6", "MultiBar7",
+}
+local MAX_CLEAR_ATTEMPTS = 5000
+local LIST_CLEAR_KEYS = 64
+local CLEAR_KEY_OFFSET = 1000000 -- no field or list index is near this
 
 local patchedButtons = setmetatable({}, { __mode = "k" })
 
@@ -90,31 +110,64 @@ local function PatchTalentButtons(talentsFrame)
 	end
 end
 
--- Run a Blizzard function with one global replaced by a do-nothing function, by giving it
--- its own environment. Returns whether it worked.
-local function SilenceGlobalIn(func, globalName)
-	if type(func) ~= "function" then
-		return false
-	end
-	local okGet, original = pcall(getfenv, func)
-	if not okGet or type(original) ~= "table" then
-		return false
-	end
-	if rawget(original, globalName) == ns.SilencedGlobal then
-		return true -- already done
-	end
-	local env = setmetatable({ [globalName] = ns.SilencedGlobal }, { __index = original })
-	return (pcall(setfenv, func, env))
+local function IsTaintedByUs(object, field)
+	local secure, taintedBy = issecurevariable(object, field)
+	return not secure and taintedBy == addonName
 end
 
-function ns.SilencedGlobal()
+-- Empty a field if this addon's taint is on it, so Blizzard's code can read it safely again.
+-- An emptied field keeps its taint until Lua rebuilds the table; setting unused fields to
+-- nil makes it do that. Only for fields Blizzard's code expects to be empty at times.
+local function ClearTaintedField(object, field)
+	if type(object) ~= "table" or not IsTaintedByUs(object, field) then
+		return
+	end
+	object[field] = nil
+	for index = 1, MAX_CLEAR_ATTEMPTS do
+		if issecurevariable(object, field) then
+			return
+		end
+		object[CLEAR_KEY_OFFSET + index] = nil
+	end
 end
 
-local function SilenceGrids(playerSpellsFrame)
-	-- Both together, so the empty slots can't be left shown.
-	local shown = SilenceGlobalIn(playerSpellsFrame.OnShow, "MultiActionBar_ShowAllGrids")
-	local hidden = SilenceGlobalIn(playerSpellsFrame.OnHide, "MultiActionBar_HideAllGrids")
-	ns.Debug("taint guard: talent window grids silenced", shown, hidden)
+-- The extra bars' record of why their empty slots are shown and, written along with it, their
+-- list of shown buttons, which every bar update empties and fills again. (issecurevariable
+-- can't check a list's entries, so go by the record.)
+local function CleanActionBars()
+	for _, barName in ipairs(GRID_BAR_NAMES) do
+		local bar = _G[barName]
+		if type(bar) == "table" and IsTaintedByUs(bar, "showAllButtons") then
+			ClearTaintedField(bar, "showAllButtons")
+			local containers = bar.shownButtonContainers
+			if type(containers) == "table" then
+				wipe(containers)
+				for index = 1, LIST_CLEAR_KEYS do
+					containers[CLEAR_KEY_OFFSET + index] = nil
+				end
+			end
+		end
+	end
+end
+
+-- The window's record of its open tab. Opening it always picks a tab again.
+local function CleanWindowTabs(playerSpellsFrame)
+	ClearTaintedField(playerSpellsFrame.internalTabTracker, "tabID")
+	ClearTaintedField(playerSpellsFrame.TabSystem, "selectedTabID")
+end
+
+local function InstallCleanup(playerSpellsFrame)
+	playerSpellsFrame:HookScript("OnShow", CleanActionBars)
+	playerSpellsFrame:HookScript("OnHide", function()
+		CleanActionBars()
+		-- Next frame: Blizzard also hides and re-shows the window while resizing it, and
+		-- still needs the open tab then.
+		RunNextFrame(function()
+			if not playerSpellsFrame:IsShown() then
+				CleanWindowTabs(playerSpellsFrame)
+			end
+		end)
+	end)
 end
 
 -- Blizzard's own offset for the minimized window (PlayerSpellsFrameMixin:SetMinimized): it
@@ -213,18 +266,7 @@ EventUtil.ContinueOnAddOnLoaded("Blizzard_PlayerSpells", function()
 		return
 	end
 
-	if playerSpellsFrame:IsShown() then
-		-- Its grids are on; silence both once it closes so they still get turned off.
-		local done = false
-		playerSpellsFrame:HookScript("OnHide", function()
-			if not done then
-				done = true
-				SilenceGrids(playerSpellsFrame)
-			end
-		end)
-	else
-		SilenceGrids(playerSpellsFrame)
-	end
+	InstallCleanup(playerSpellsFrame)
 
 	if InCombatLockdown() then
 		local waiter = CreateFrame("Frame")

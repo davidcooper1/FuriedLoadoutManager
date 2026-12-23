@@ -2,7 +2,7 @@
 
 A retail World of Warcraft addon for storing more talent builds than the default client allows.
 
-## Current state (v0.15.11)
+## Current state (v0.15.12)
 
 - Adds a scrollable **Loadouts** panel on the left of the Talents tab. While that tab is showing, the window is widened by the panel's width and the tree is shifted right, so the panel never covers talent nodes. Other tabs and inspect use Blizzard's normal layout.
 - Lists the current spec's Blizzard loadouts. The applied build has a gold bar; the build the tree is currently showing has a tinted background.
@@ -97,7 +97,9 @@ end
 Previewing builds stages talents in Blizzard's talent tree from addon code, so the tree's own state carries this addon's taint. Blizzard code that reads it later runs tainted, and two parts of the talent window then change the action bars, which leaves them blocked in combat. `TaintGuard.lua` stops both:
 
 - Hovering a talent lights up its action bar buttons with the addon's own highlight, which doesn't touch Blizzard's shared highlight table (`ON_BAR_HIGHLIGHT_MARKS`) or the buttons' stored values.
-- Opening and closing the talent and spellbook window (including "View Talents" from Inspect) no longer shows the extra action bars' empty slots. Dragging a spell still shows them.
+- Opening and closing the talent and spellbook window shows and hides the extra action bars' empty slots, as Blizzard does. If that ran tainted (e.g. "View Talents" from Inspect after a preview), the values it stored on the bars are cleared.
+
+It also keeps the taint out of the spellbook, where it makes the game refuse clicks on spells until a `/reload`: when the window closes, its record of the open tab is cleared if tainted. Two routes aren't covered after a preview: going from someone's inspected talents to the spellbook without closing the window first, and viewing someone's talents in combat.
 
 The same taint can block Blizzard from resizing and re-centering the window in combat when you switch to or from the spellbook. `TaintGuard.lua` does that layout with secure snippets in combat, and corrects the window's size and position when combat ends.
 
@@ -117,7 +119,7 @@ Copy this folder into `World of Warcraft\_retail_\Interface\AddOns\FuriedLoadout
 
 - `FuriedLoadoutManager.toc`: addon manifest
 - `TaintWatch.lua`: saves a report when an action is blocked for this addon, or (with `/flm taint watch` on) when its code leaves the action bars or stance bar tainted
-- `TaintGuard.lua`: keeps the talent window's taint away from the action bars and the window's own layout (see Action bar taint)
+- `TaintGuard.lua`: keeps the talent window's taint away from the action bars, the spellbook and the window's own layout (see Action bar taint)
 - `Core.lua`: saved variables (per character) and variation records
 - `Media/`: the rename (pencil) icon, gold and grey, drawn to match Blizzard's CommonIcons glyphs (regenerate with `tools/make_rename_icon.py Media`)
 - `LoadoutString.lua`: talent string parsing, comparison, staging a build onto the live tree, and adding free (granted) nodes back for sharing
